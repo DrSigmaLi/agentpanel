@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Agents page.** Quota bars count down: their length is the share left, green to red, with the mark at the time left.
+  A card can have a third bar (`extra`), e.g. Claude's separate Fable weekly limit. The chart follows TokenMaster: quota
+  left, token rate and cumulative tokens on one plot, each on its own scale, over a dotted grid. The 7-day bar, the main
+  figure, is drawn thick, and the big figure sits on the name's line, leaving the chart more height. The device column
+  takes up to 12 rings, four to a row; a ring's `divide` scales the number shown (e.g. MB to GB). Footers are a
+  three-column table, label at each column's left and value at its right, the same on every card; a title is optional.
+
 - **Token usage.** A third usage provider, `antigravity`, read from Antigravity's per-conversation SQLite
   databases through Windows' own `winsqlite3.dll` (no new dependency); `usage.antigravity` sets the folder. Claude
   usage can be split per login (`usage.claude_accounts`), from the Claude desktop app's session files.

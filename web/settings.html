@@ -233,7 +233,8 @@ const FIELD_ZH = { label: '名称', value: '数值来源', unit: '单位', style
   invert: '画成已用（100 − 值）', usage: 'token 用量来源', detail: '显示输入/输出/缓存', from: '从第几张卡', to: '到第几张卡', items: '数据项',
   rings: '圆环', cells: '圆环格', bars: '磁盘条', rows: '数值行', fans: '风扇', x: '横坐标 px', offline: '离线判断', inner: '环内小字',
   inner_ring: '内环', ring: '环的数值', label_color: '名称颜色', sub_faint: '副文字变淡', load: '负载', temperature: '温度', power: '功耗',
-  history: '曲线', card_fan: '显卡风扇', used: '已用', read: '读', write: '写', source: '来源', divide: '除以', missing: '无数据时显示' };
+  history: '曲线', card_fan: '显卡风扇', used: '已用', read: '读', write: '写', source: '来源', divide: '除以', missing: '无数据时显示',
+  extra: '第三条余量条', left: '剩余 %', reset: '重置时间', hours: '窗口长度（小时）', usage_label: 'token 标签（{0} 是数量）' };
 const FIELD_EN = { label: 'Label', value: 'Value source', unit: 'Unit', style: 'Style', sub: 'Second value', sub_unit: 'Second value unit',
   sub_decimals: 'Second value decimals', decimals: 'Decimals', min: 'Minimum', max: 'Maximum', title: 'Title', name: 'Name', org: 'Note',
   left7: '7-day left %', week_left: 'Week time left %', reset7: '7-day reset time', left5: '5 h left %', window5: '5 h window left %',
@@ -242,10 +243,11 @@ const FIELD_EN = { label: 'Label', value: 'Value source', unit: 'Unit', style: '
   rows: 'Value rows', fans: 'Fans', x: 'X position (px)', offline: 'Offline when', inner: 'Text inside the ring', inner_ring: 'Inner ring',
   ring: 'Ring value', label_color: 'Label colour', sub_faint: 'Second text dimmed', load: 'Load', temperature: 'Temperature', power: 'Power',
   history: 'Graph', card_fan: 'Graphics card fan', used: 'Used', read: 'Read', write: 'Write', source: 'Source', divide: 'Divide by',
-  missing: 'Shown without data' };
+  missing: 'Shown without data', extra: 'Third bar', left: 'Left %', reset: 'Reset time', hours: 'Window length (h)',
+  usage_label: 'Token label ({0} is the count)' };
 // "language": "zh-CN", "en", or "auto" / none: the language Windows shows (WebView2 reports it as the browser's).
 const resolveLang = l => !l || l === 'auto' ? (/^zh/i.test(navigator.language || '') ? 'zh-CN' : 'en') : (/^zh/i.test(l) ? 'zh-CN' : 'en');
-const SOURCE_KEYS = /^(value|sub|ring|inner_ring|left7|week_left|reset7|left5|window5|reset5|series|load|temperature|power|history|card_fan|used|read|write|source|offline)$/;
+const SOURCE_KEYS = /^(value|sub|ring|inner_ring|left7|week_left|reset7|left5|window5|reset5|series|load|temperature|power|history|card_fan|used|read|write|source|offline|left|reset)$/;
 let T = ZH;
 
 // ---------------------------------------------------------------- state

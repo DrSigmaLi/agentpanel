@@ -45,6 +45,9 @@ namespace AgentPanel
             ["today"] = ("Today", "今天"), ["in"] = ("in", "输入"), ["out"] = ("out", "输出"), ["cache"] = ("cache", "缓存"),
             ["notelevated"] = ("not elevated", "未提权"), ["offline"] = ("offline", "离线"),
             ["fans"] = ("Fans", "风扇"), ["storage"] = ("Storage", "存储"),
+            ["left"] = ("{0}% left", "剩余 {0}%"), ["used24"] = ("{0}% used in 24 h", "24 小时用掉 {0}%"),
+            ["tokens24"] = ("{0} tokens · 24 h", "24 小时 {0} token"), ["peakrate"] = ("peak {0} / 10 min", "峰值 {0} / 10 分钟"),
+            ["ago24"] = ("24 h ago", "24 小时前"), ["ago12"] = ("12 h ago", "12 小时前"), ["now"] = ("now", "现在"),
         };
         static readonly string[] ZhDays = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
         static readonly CultureInfo EnGb = CultureInfo.GetCultureInfo("en-GB");
@@ -163,7 +166,7 @@ namespace AgentPanel
     {
         public string Label = "", Value, Unit = "", Style = "", Sub, SubUnit = "°";
         public int Decimals, SubDecimals;
-        public double Min, Max = 100;
+        public double Min, Max = 100, Divide = 1;   // Divide: the number shown is value / Divide (min and max stay raw)
     }
 
     // Page layout "agents": four agent cards, a footer row under them, and a column of devices.
@@ -174,7 +177,11 @@ namespace AgentPanel
     public sealed class AgentDef
     {
         public string Name = "", Org = "", Left7, WeekLeft, Reset7, Left5, Window5, Reset5;
-        public string ChartSeries, ChartUsage, ChartTitle = "";
+        // a third bar: a quota of its own (Claude's Fable weekly limit, Antigravity's Claude and GPT bucket);
+        // ExtraHours: the length of its window, for the time mark (default a week)
+        public string ExtraLabel, ExtraLeft, ExtraReset;
+        public double ExtraHours = 168;
+        public string ChartSeries, ChartUsage, ChartTitle = "", ChartUsageLabel;
         public bool ChartInvert;
     }
     // A footer spans the cards From..To: a provider's token usage, or a row of values.
@@ -533,7 +540,12 @@ namespace AgentPanel
                         if (g.TryGetProperty("chart", out var ch) && ch.ValueKind == JsonValueKind.Object)
                         {
                             ag.ChartSeries = S(ch, "series"); ag.ChartUsage = S(ch, "usage"); ag.ChartTitle = S(ch, "title", "");
-                            ag.ChartInvert = B(ch, "invert");
+                            ag.ChartInvert = B(ch, "invert"); ag.ChartUsageLabel = S(ch, "usage_label");
+                        }
+                        if (g.TryGetProperty("extra", out var ex) && ex.ValueKind == JsonValueKind.Object)
+                        {
+                            ag.ExtraLabel = S(ex, "label", ""); ag.ExtraLeft = S(ex, "left"); ag.ExtraReset = S(ex, "reset");
+                            ag.ExtraHours = D(ex, "hours", 168);
                         }
                         page.Agents.Add(ag);
                     }
@@ -544,10 +556,13 @@ namespace AgentPanel
                         foreach (var it in A(f, "items").Take(4)) ft.Items.Add(ParseRing(it));
                         page.Footers.Add(ft);
                     }
+                    // up to three devices and 12 rings in all (three rows of four fill the column)
+                    int ringsLeft = 12;
                     foreach (var d in A(p, "devices").Take(3))
                     {
                         var dev = new DeviceDef { Name = S(d, "name", ""), Sub = S(d, "sub", "") };
-                        foreach (var it in A(d, "rings").Take(4)) dev.Rings.Add(ParseRing(it));
+                        foreach (var it in A(d, "rings").Take(ringsLeft)) dev.Rings.Add(ParseRing(it));
+                        ringsLeft -= dev.Rings.Count;
                         page.Devices.Add(dev);
                     }
                 }
@@ -560,7 +575,7 @@ namespace AgentPanel
         {
             Label = S(it, "label", ""), Value = S(it, "value"), Unit = S(it, "unit", ""), Style = S(it, "style", ""),
             Sub = S(it, "sub"), SubUnit = S(it, "sub_unit", "°"), SubDecimals = (int)D(it, "sub_decimals", 0),
-            Decimals = (int)D(it, "decimals", 0), Min = D(it, "min", 0), Max = D(it, "max", 100),
+            Decimals = (int)D(it, "decimals", 0), Min = D(it, "min", 0), Max = D(it, "max", 100), Divide = D(it, "divide", 1),
         };
 
         static Cell ParseCell(JsonElement e)
@@ -805,15 +820,22 @@ namespace AgentPanel
             stroke.Shader?.Dispose(); stroke.Shader = null;
         }
 
-        void Bar(float x, float y, float w, float h, double f, SKColor[] palette = null)
+        // solid: one colour for the fill (a countdown bar's quota colour) instead of the gradient
+        void Bar(float x, float y, float w, float h, double f, SKColor[] palette = null, SKColor? solid = null)
         {
             palette ??= Grad;
             fill.Shader = null; fill.Color = Track;
             c.DrawRoundRect(new SKRect(x, y, x + w - 1, y + h - 1), (h - 1) / 2, (h - 1) / 2, fill);
             if (f <= 0.001) return;
+            float fw = (float)Math.Max(h, f * (w - 1));
+            if (solid != null)
+            {
+                fill.Color = solid.Value;
+                c.DrawRoundRect(new SKRect(x, y, x + fw, y + h - 1), (h - 1) / 2, (h - 1) / 2, fill);
+                return;
+            }
             fill.Color = SKColors.White;
             fill.Shader = SKShader.CreateLinearGradient(new SKPoint(x, 0), new SKPoint(x + w + 1, 0), palette, new[] { 0f, 0.5f, 1f }, SKShaderTileMode.Clamp);
-            float fw = (float)Math.Max(h, f * (w - 1));
             c.DrawRoundRect(new SKRect(x, y, x + fw, y + h - 1), (h - 1) / 2, (h - 1) / 2, fill);
             fill.Shader.Dispose(); fill.Shader = null;
         }
@@ -1052,7 +1074,7 @@ namespace AgentPanel
             {
                 var r = AgentCard(i);
                 cards.Add(r);
-                boxes.Add(new SKRect(r.Left + 20, 222, r.Right - 20, 372));
+                boxes.Add(new SKRect(r.Left + 20, ChartTop, r.Right - 20, 372));
             }
             foreach (var f in p.Footers)
                 cards.Add(new SKRect(AgentCard(f.From).Left, 398, AgentCard(Math.Max(f.From, f.To)).Right, 464));
@@ -1085,6 +1107,10 @@ namespace AgentPanel
             DrawToast();
         }
 
+        // Card layout: the name with the big 7-day figure on the same line, three countdown bars (5 h; 7 d, the
+        // main one, drawn thick; an extra quota), the chart below them.
+        public const float ChartTop = 226;
+
         void DrawAgentCard(int i, AgentDef a, Dictionary<string, double?[]> series)
         {
             var r = AgentCard(i);
@@ -1092,110 +1118,219 @@ namespace AgentPanel
             Text(a.Name, x0, 24, 24, White, 500);
             if (a.Org.Length > 0) Text(a.Org, x0 + Font(500, 24, HasCjk(a.Name)).MeasureText(a.Name) + 10, 33, 14, Faint);
             var l7 = V(a.Left7);
-            Text(Lang.Get("left7"), x0, 64, 14, Dim);
-            Text(l7 == null ? "–" : F(l7.Value, 0) + "%", x0 + w, 58, 46, l7 == null ? Faint : QuotaColor(l7.Value / 100), 700, "right");
-            WindowRow(Lang.Get("h5"), x0, 122, w, V(a.Left5), V(a.Window5), V(a.Reset5), false, "a" + i + "5");
-            WindowRow(Lang.Get("d7"), x0, 166, w, l7, V(a.WeekLeft), V(a.Reset7), true, "a" + i + "7");
-            DrawAgentChart(x0, 222, w, 150, a, series);
+            Text(l7 == null ? "–" : F(l7.Value, 0) + "%", x0 + w, 12, 46, l7 == null ? Faint : QuotaColor(l7.Value / 100), 700, "right");
+            WindowRow(Lang.Get("h5"), x0, 72, w, V(a.Left5), V(a.Window5), V(a.Reset5), false, "a" + i + "5", Lang.Get("no5h"));
+            WindowRow(Lang.Get("d7"), x0, 118, w, l7, V(a.WeekLeft), V(a.Reset7), true, "a" + i + "7", Lang.Get("nodata"), 18);
+            if (a.ExtraLeft != null)
+            {
+                var reset = V(a.ExtraReset);
+                double? timeLeft = null;
+                if (reset != null && a.ExtraHours > 0)
+                    timeLeft = Clamp01((reset.Value - DateTimeOffset.UtcNow.ToUnixTimeSeconds()) / (a.ExtraHours * 3600)) * 100;
+                WindowRow(a.ExtraLabel ?? "", x0, 172, w, V(a.ExtraLeft), timeLeft, reset, true, "a" + i + "x", Lang.Get("nodata"));
+            }
+            DrawAgentChart(x0, ChartTop, w, 372 - ChartTop, a, series);
         }
 
-        // A window's bar: the fill is the share used; the white mark is how much of the window's time has run.
-        void WindowRow(string label, float x, float y, float w, double? left, double? timeLeft, double? reset, bool week, string key)
+        // A countdown bar: its length is the share of the quota left, shrinking as it is used, coloured from green
+        // (full) through amber to red (empty); the white mark is the share of the window's time left, so a bar
+        // reaching past its mark means the quota is lasting longer than the time. thick: the bar's height.
+        void WindowRow(string label, float x, float y, float w, double? left, double? timeLeft, double? reset, bool weekday, string key, string empty, float thick = 10)
         {
             Text(label, x, y, 16, Light, 600);
             string info;
-            if (left == null) info = week ? Lang.Get("nodata") : Lang.Get("no5h");
+            if (left == null) info = empty;
             else
             {
-                info = string.Format(Lang.Get("used"), F(100 - left.Value, 0));
+                info = string.Format(Lang.Get("left"), F(left.Value, 0));
                 if (reset != null)
                 {
                     var t = DateTimeOffset.FromUnixTimeSeconds((long)reset.Value).ToLocalTime();
-                    info += string.Format(Lang.Get("resets"), week ? Lang.ShortWeekday(t.DateTime) + " " + t.ToString("HH:mm", EnGb) : t.ToString("HH:mm", EnGb));
+                    info += string.Format(Lang.Get("resets"), weekday ? Lang.ShortWeekday(t.DateTime) + " " + t.ToString("HH:mm", EnGb) : t.ToString("HH:mm", EnGb));
                 }
             }
             Text(info, x + w, y + 2, 14, left == null ? Faint : Dim, 400, "right");
-            Bar(x, y + 24, w, 10, Ease(key, left == null ? 0 : Clamp01((100 - left.Value) / 100)));
+            double f = left == null ? 0 : Clamp01(left.Value / 100);
+            Bar(x, y + 24, w, thick, Ease(key, f), solid: QuotaColor(f));
             if (left != null && timeLeft != null)
             {
-                float mx = x + (float)((1 - Clamp01(timeLeft.Value / 100)) * (w - 1));
+                float mx = x + (float)(Clamp01(timeLeft.Value / 100) * (w - 1)), mb = y + 24 + thick + 6;
                 fill.Shader = null; fill.Color = new SKColor(0, 0, 0, 120);
-                c.DrawRoundRect(new SKRect(mx - 2, y + 18, mx + 2, y + 40), 2, 2, fill);
+                c.DrawRoundRect(new SKRect(mx - 2, y + 18, mx + 2, mb), 2, 2, fill);
                 fill.Color = White;
-                c.DrawRoundRect(new SKRect(mx - 1, y + 19, mx + 1, y + 39), 1, 1, fill);
+                c.DrawRoundRect(new SKRect(mx - 1, y + 19, mx + 1, mb - 1), 1, 1, fill);
             }
         }
 
-        // The card's chart: a recorded series over 24 h (percent, 0-100) or a provider's tokens per 10 min.
+        // ------------------------------------------------------------------ usage chart (after TokenMaster)
+        // TokenMaster's way (its TokenRateChart.cs): one plot, three series on their own
+        // scales over a dotted 6 x 5 grid. Quota left: green, fixed 0-100 %, the line broken where the quota
+        // was refilled (a rise of more than 2 points) or data is missing. Token rate: a faint violet area under a
+        // grey line, scaled so its peak sits at 80 % of the height. Cumulative tokens: blue, scaled the same way.
+        // Monotone curves, so a line never overshoots its points. Header: quota used in the 24 h (green) left,
+        // tokens in the 24 h (blue) right; the time along the bottom.
+        static readonly SKColor ChartQuota = new SKColor(75, 205, 143), ChartToken = new SKColor(92, 175, 232),
+            ChartRateLine = new SKColor(142, 153, 169, 150), ChartRateFill = new SKColor(158, 149, 207, 46),
+            ChartGrid = new SKColor(176, 188, 201, 48);
+
         void DrawAgentChart(float x, float y, float w, float h, AgentDef a, Dictionary<string, double?[]> series)
         {
-            double[] vals = null; bool percent = true;
+            double?[] quota = null;
             if (a.ChartSeries != null && series != null && series.TryGetValue(a.ChartSeries, out var arr) && arr.Count(v => v != null) >= 2)
-                vals = arr.Select(v => v == null ? double.NaN : (a.ChartInvert ? 100 - v.Value : v.Value)).ToArray();
-            else if (a.ChartUsage != null && st.UsageRate.TryGetValue(a.ChartUsage, out var rate) && rate.Any(v => v > 0))
-            { vals = rate; percent = false; }
-            Text(a.ChartTitle, x + 10, y + 6, 12, Faint);
-            if (vals == null) { Text(a.ChartSeries != null || a.ChartUsage != null ? Lang.Get("collecting") : "", x + w / 2, y + h / 2 - 8, 13, Faint, 400, "center"); return; }
-            float x0 = x + 10, x1 = x + w - 10, yb = y + h - 12, yt = y + 30;
-            double hi = percent ? 100 : Math.Max(1, vals.Where(v => !double.IsNaN(v)).DefaultIfEmpty(1).Max());
-            if (!percent) Text(Lang.Get("peak") + Tok(hi), x1, y + 6, 12, Faint, 400, "right");
-            using var line = new SKPath();
-            using var area = new SKPath();
-            bool open = false; float lastX = 0;
-            int n = vals.Length;
-            for (int k = 0; k < n; k++)
+                quota = a.ChartInvert ? arr.Select(v => v == null ? (double?)null : 100 - v.Value).ToArray() : arr;
+            double[] rate = null;
+            if (a.ChartUsage != null && st.UsageRate.TryGetValue(a.ChartUsage, out var rr) && rr.Any(v => v > 0)) rate = rr;
+
+            var plot = new SKRect(x + 10, y + 26, x + w - 10, y + h - 18);
+            // header: quota used over the 24 h, and tokens over the 24 h
+            if (quota != null)
             {
-                double v = vals[k];
-                float px = x0 + (x1 - x0) * k / Math.Max(1, n - 1);
-                if (double.IsNaN(v)) { if (open) { area.LineTo(lastX, yb); area.Close(); open = false; } continue; }
-                float py = yb - (float)(Clamp01(v / hi) * (yb - yt));
-                if (!open) { line.MoveTo(px, py); area.MoveTo(px, yb); area.LineTo(px, py); open = true; }
-                else { line.LineTo(px, py); area.LineTo(px, py); }
-                lastX = px;
+                double used = 0; double? prev = null;
+                foreach (var v in quota) { if (v != null) { if (prev != null && v < prev) used += prev.Value - v.Value; prev = v; } }
+                Text(string.Format(Lang.Get("used24"), F(used, 0)), x + 10, y + 6, 12, ChartQuota, 600);
             }
-            if (open) { area.LineTo(lastX, yb); area.Close(); }
-            fill.Color = SKColors.White;
-            fill.Shader = SKShader.CreateLinearGradient(new SKPoint(0, yt), new SKPoint(0, yb),
-                new[] { new SKColor(0x5B, 0x8C, 0xFF, 115), new SKColor(0x5B, 0x8C, 0xFF, 0) }, null, SKShaderTileMode.Clamp);
-            c.DrawPath(area, fill);
-            fill.Shader.Dispose(); fill.Shader = null;
-            stroke.Shader = null; stroke.Color = SKColor.Parse("#5B8CFF"); stroke.StrokeWidth = 1.6f;
-            stroke.StrokeCap = SKStrokeCap.Round; stroke.StrokeJoin = SKStrokeJoin.Round;
-            c.DrawPath(line, stroke);
+            else if (a.ChartTitle.Length > 0) Text(a.ChartTitle, x + 10, y + 6, 12, Faint);
+            double total = rate?.Sum() ?? 0;
+            if (rate != null)
+                Text(string.Format(a.ChartUsageLabel ?? Lang.Get("tokens24"), Tok(total)), x + w - 10, y + 6, 12, ChartToken, 600, "right");
+
+            // grid
+            stroke.Shader = null; stroke.Color = ChartGrid; stroke.StrokeWidth = 1;
+            using (var dots = SKPathEffect.CreateDash(new[] { 1f, 3f }, 0))
+            {
+                stroke.PathEffect = dots;
+                for (int k = 0; k <= 5; k++) { float gy = plot.Top + plot.Height * k / 5; c.DrawLine(plot.Left, gy, plot.Right, gy, stroke); }
+                for (int k = 0; k <= 6; k++) { float gx = plot.Left + plot.Width * k / 6; c.DrawLine(gx, plot.Top, gx, plot.Bottom, stroke); }
+                stroke.PathEffect = null;
+            }
+            // time along the bottom: 24 h ago, 12 h ago, now
+            Text(Lang.Get("ago24"), plot.Left, plot.Bottom + 3, 10, Faint);
+            Text(Lang.Get("ago12"), plot.MidX, plot.Bottom + 3, 10, Faint, 400, "center");
+            Text(Lang.Get("now"), plot.Right, plot.Bottom + 3, 10, Faint, 400, "right");
+
+            if (quota == null && rate == null)
+            {
+                Text(a.ChartSeries != null || a.ChartUsage != null ? Lang.Get("collecting") : "", plot.MidX, plot.MidY - 8, 13, Faint, 400, "center");
+                return;
+            }
+            c.Save();
+            c.ClipRect(plot);
+            if (rate != null)
+            {
+                // token rate: area and thin line, peak at 80 % of the height
+                double peak = rate.Max();
+                var pts = rate.Select((v, k) => new SKPoint(plot.Left + plot.Width * k / Math.Max(1, rate.Length - 1),
+                                                           plot.Bottom - (float)(Clamp01(v / (peak / 0.8)) * plot.Height))).ToList();
+                using (var curve = Monotone(pts))
+                using (var area = new SKPath(curve))
+                {
+                    area.LineTo(pts[pts.Count - 1].X, plot.Bottom); area.LineTo(pts[0].X, plot.Bottom); area.Close();
+                    fill.Shader = null; fill.Color = ChartRateFill; c.DrawPath(area, fill);
+                    Line(curve, ChartRateLine, 1.1f);
+                }
+                Text(string.Format(Lang.Get("peakrate"), Tok(peak)), plot.Left + 3, plot.Top + 2, 10, Faint);
+                // cumulative tokens
+                double run = 0;
+                var cum = rate.Select((v, k) => { run += v; return new SKPoint(plot.Left + plot.Width * k / Math.Max(1, rate.Length - 1), 0); }).ToList();
+                run = 0;
+                for (int k = 0; k < rate.Length; k++) { run += rate[k]; cum[k] = new SKPoint(cum[k].X, plot.Bottom - (float)(Clamp01(run / (Math.Max(1, total) / 0.8)) * plot.Height)); }
+                using (var curve = Monotone(cum)) Line(curve, ChartToken, 1.6f);
+            }
+            if (quota != null)
+            {
+                // quota left: 0-100 %, a pixel column at most per point, broken at gaps and at a refill
+                int n = quota.Length, step = Math.Max(1, (int)Math.Floor(n / plot.Width));
+                var seg = new List<SKPoint>();
+                double? last = null;
+                void Flush() { if (seg.Count >= 2) using (var curve = Monotone(seg)) Line(curve, ChartQuota, 1.8f); seg.Clear(); }
+                for (int k = 0; k < n; k += step)
+                {
+                    double? v = null;
+                    for (int j = k; j < Math.Min(n, k + step); j++) if (quota[j] != null) v = quota[j];
+                    if (v == null) { Flush(); last = null; continue; }
+                    if (last != null && v - last > 2) Flush();
+                    seg.Add(new SKPoint(plot.Left + plot.Width * k / Math.Max(1, n - 1), plot.Bottom - (float)(Clamp01(v.Value / 100) * (plot.Height - 4))));
+                    last = v;
+                }
+                Flush();
+            }
+            c.Restore();
         }
 
-        // label (dim, 15 px) then value; returns the x after it.
-        float Seg(float x, float y, string label, string value, float vsize, int vweight)
+        void Line(SKPath path, SKColor color, float width)
         {
-            if (label.Length > 0) { Text(label, x, y + (vsize - 15) * 0.7f, 15, Dim); x += Font(400, 15, HasCjk(label)).MeasureText(label) + 6; }
-            Text(value, x, y, vsize, White, vweight);
-            return x + Font(vweight, vsize, HasCjk(value)).MeasureText(value) + 16;
+            stroke.Shader = null; stroke.PathEffect = null; stroke.Color = color; stroke.StrokeWidth = width;
+            stroke.StrokeCap = SKStrokeCap.Round; stroke.StrokeJoin = SKStrokeJoin.Round;
+            c.DrawPath(path, stroke);
         }
+
+        // A monotone cubic through the points (Fritsch-Carlson), so the curve never swings past them.
+        static SKPath Monotone(List<SKPoint> p)
+        {
+            var path = new SKPath();
+            int n = p.Count;
+            if (n == 0) return path;
+            path.MoveTo(p[0]);
+            if (n == 1) return path;
+            var d = new float[n - 1];
+            for (int i = 0; i < n - 1; i++) { float dx = p[i + 1].X - p[i].X; d[i] = dx == 0 ? 0 : (p[i + 1].Y - p[i].Y) / dx; }
+            var m = new float[n];
+            m[0] = d[0]; m[n - 1] = d[n - 2];
+            for (int i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+            for (int i = 0; i < n - 1; i++)
+            {
+                if (d[i] == 0) { m[i] = 0; m[i + 1] = 0; continue; }
+                float a = m[i] / d[i], b = m[i + 1] / d[i], s = a * a + b * b;
+                if (s > 9) { float t = 3 / (float)Math.Sqrt(s); m[i] = t * a * d[i]; m[i + 1] = t * b * d[i]; }
+            }
+            for (int i = 0; i < n - 1; i++)
+            {
+                float dx = (p[i + 1].X - p[i].X) / 3;
+                path.CubicTo(p[i].X + dx, p[i].Y + m[i] * dx, p[i + 1].X - dx, p[i + 1].Y - m[i + 1] * dx, p[i + 1].X, p[i + 1].Y);
+            }
+            return path;
+        }
+
+
+        // A footer's values are a table: columns of FooterCol px with FooterGap px between them, three to a card's
+        // 332 px, each column's label at its left edge and its value right-aligned to its right edge, so every card's
+        // columns have the same edges whatever the numbers. Without a title the row is centred in the footer box.
+        const float FooterGap = 16, FooterCol = (332 - 2 * FooterGap) / 3;
 
         void DrawFooter(FooterDef f)
         {
-            float x = AgentCard(f.From).Left + 20, y = 398;
-            Text(f.Title, x, y + 8, 12, Faint);
-            float by = y + 27;
+            float x0 = AgentCard(f.From).Left + 20, y = 398;
+            bool titled = !string.IsNullOrEmpty(f.Title);
+            if (titled) Text(f.Title, x0, y + 8, 12, Faint);
+            float by = titled ? y + 27 : y + 21;
+            int slot = 0;
+            void Put(float yy, string label, string value, float vsize, int vweight)
+            {
+                float sx = x0 + (FooterCol + FooterGap) * slot++, right = sx + FooterCol;
+                float lw = label.Length > 0 ? Font(400, 15, HasCjk(label)).MeasureText(label) + 6 : 0;
+                while (vsize > 13 && lw + Font(vweight, vsize, HasCjk(value)).MeasureText(value) > FooterCol) vsize -= 1;
+                if (label.Length > 0) Text(label, sx, yy + (vsize - 15) * 0.7f, 15, Dim);
+                Text(value, right, yy, vsize, White, vweight, "right");
+            }
             if (f.Usage != null)
             {
                 double? U(string k) => st.Get("usage:" + f.Usage + "." + k);
                 string T(string k) { var v = U(k); return v == null ? "–" : Tok(v.Value); }
-                x = Seg(x, by, Lang.Get("today"), T("today"), 19, 700);
-                x = Seg(x, by, Lang.Get("d7"), T("d7"), 19, 700);
-                x = Seg(x, by, Lang.Get("d30"), T("d30"), 19, 700);
+                Put(by, Lang.Get("today"), T("today"), 19, 700);
+                Put(by, Lang.Get("d7"), T("d7"), 19, 700);
+                Put(by, Lang.Get("d30"), T("d30"), 19, 700);
                 if (f.Detail)
                 {
-                    x = Seg(x, by + 3, Lang.Get("in"), T("today_in"), 15, 400);
-                    x = Seg(x, by + 3, Lang.Get("out"), T("today_out"), 15, 400);
-                    Seg(x, by + 3, Lang.Get("cache"), T("today_cache"), 15, 400);
+                    Put(by + 3, Lang.Get("in"), T("today_in"), 15, 400);
+                    Put(by + 3, Lang.Get("out"), T("today_out"), 15, 400);
+                    Put(by + 3, Lang.Get("cache"), T("today_cache"), 15, 400);
                 }
             }
             else
                 foreach (var it in f.Items)
                 {
                     var v = V(it.Value);
-                    x = Seg(x, by + 1, it.Label, v == null ? "–" : F(v.Value, it.Decimals) + it.Unit, 17, 700);
+                    Put(by + 1, it.Label, v == null ? "–" : F(v.Value, it.Decimals) + it.Unit, 17, 700);
                 }
         }
 
@@ -1206,26 +1341,33 @@ namespace AgentPanel
             var d = DateTime.Now;
             Text(Lang.Weekday(d) + " · " + Lang.Date(d, false), x + 20, 22, 16, Light);
             Text(d.ToString("HH:mm", EnGb), x + 332, 12, 36, White, 400, "right");
-            float y = 74;
+            // Each device: its name, then its rings four to a row (up to 12 rings in all). The rows share the height
+            // under the clock, so 12 rings in three rows fill the column; with fewer they keep the 60 px size.
+            const float Top = 74, Bottom = 464, Head = 26, Sep = 14;
+            int rows = p.Devices.Sum(dv => (dv.Rings.Count + 3) / 4);
+            float rowH = Math.Min(104, (Bottom - Top - p.Devices.Count * Head - Math.Max(0, p.Devices.Count - 1) * Sep) / Math.Max(1, rows));
+            float size = Math.Min(60, rowH - 40);
+            float y = Top;
             for (int i = 0; i < p.Devices.Count; i++)
             {
                 var dev = p.Devices[i];
-                if (i > 0) { fill.Shader = null; fill.Color = new SKColor(255, 255, 255, 26); c.DrawRect(new SKRect(x + 12, y - 10, x + 340, y - 9), fill); }
+                if (i > 0) { y += Sep; fill.Shader = null; fill.Color = new SKColor(255, 255, 255, 26); c.DrawRect(new SKRect(x + 12, y - 10, x + 340, y - 9), fill); }
                 Text(dev.Name, x + 20, y, 16, White, 600);
                 if (dev.Sub.Length > 0) Text(dev.Sub, x + 20 + Font(600, 16, HasCjk(dev.Name)).MeasureText(dev.Name) + 6, y + 3, 12, Faint);
+                y += Head;
                 for (int k = 0; k < dev.Rings.Count; k++)
                 {
                     var ri = dev.Rings[k];
-                    float rx = x + 20 + k * 82, ry = y + 26;
+                    float cx = x + 20 + 30 + (k % 4) * 82, ry = y + (k / 4) * rowH, rx = cx - size / 2;
                     var v = V(ri.Value);
                     double f = Ease("d" + i + "." + k, Frac(v, ri.Min, ri.Max));
-                    if (ri.Style == "quota") Ring(rx, ry, 60, 6, f, solid: QuotaColor(f));
-                    else Ring(rx, ry, 60, 6, f);
-                    RingNumber(rx + 30, ry + 30, Fmt(v, ri.Decimals), v == null ? "" : ri.Unit, 15, 10);
-                    Text(ri.Label, rx + 30, y + 88, 12, Light, 400, "center");
-                    if (ri.Sub != null) { var s = V(ri.Sub); if (s != null) Text(F(s.Value, ri.SubDecimals) + ri.SubUnit, rx + 30, y + 104, 11, Faint, 400, "center"); }
+                    if (ri.Style == "quota") Ring(rx, ry, size, 6, f, solid: QuotaColor(f));
+                    else Ring(rx, ry, size, 6, f);
+                    RingNumber(cx, ry + size / 2, Fmt(v / ri.Divide, ri.Decimals), v == null ? "" : ri.Unit, size >= 56 ? 15 : 14, 10);
+                    Text(ri.Label, cx, ry + size + 2, 12, Light, 400, "center");
+                    if (ri.Sub != null) { var s = V(ri.Sub); if (s != null) Text(F(s.Value, ri.SubDecimals) + ri.SubUnit, cx, ry + size + 18, 11, Faint, 400, "center"); }
                 }
-                y += 130;
+                y += (dev.Rings.Count + 3) / 4 * rowH;
             }
         }
 
@@ -1280,7 +1422,7 @@ namespace AgentPanel
                     double f = Frac(v, it.Min, it.Max);
                     if (it.Style == "quota") Ring(x, y, 64, 5, f, solid: QuotaColor(f), trackColor: OverlayTrack);
                     else Ring(x, y, 64, 5, f, trackColor: OverlayTrack);
-                    RingNumber(x + 32, y + 32, Fmt(v, it.Decimals), v == null ? "" : it.Unit, 17, 11);
+                    RingNumber(x + 32, y + 32, Fmt(v / it.Divide, it.Decimals), v == null ? "" : it.Unit, 17, 11);
                     string label = it.Label;
                     if (it.Sub != null) { var s = V(it.Sub); if (s != null) label += " " + F(s.Value, it.SubDecimals) + it.SubUnit; }
                     Text(label, x + 32, y + 68, 12, OverlayText, 400, "center");
