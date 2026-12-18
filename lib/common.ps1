@@ -10,7 +10,12 @@ $script:PanelDefaults = @{
         skia  = '~/.local/share/agentpanel/skia'
         build = '~/.local/share/agentpanel/build'
         logs  = '~/.config/agentpanel'
+        data  = '~/.local/share/agentpanel/data'
     }
+    # Token usage from the local Codex and Claude Code session logs (off unless enabled).
+    usage     = @{ enabled = $false; codex = '~/.codex/sessions'; claude = @('~/.claude/projects'); days = 31 }
+    # Sources sampled once a minute and kept for 24 h (/api/series), e.g. @('ext:944').
+    record    = @()
     tasks     = @{ service = 'Agent Panel service'; display = 'Agent Panel display' }
     sensors   = @{ skip_hardware = @(); storage_seconds = 30 }
     external  = @{ registry_key = 'HKCU\SOFTWARE\HWiNFO64\VSB'; value_prefix = 'ValueRaw' }
