@@ -250,6 +250,12 @@ A path starting with `~/` is under your home folder; a relative path is relative
 | `external.value_prefix` | `ValueRaw` | external value `n` is the registry value `<prefix><n>` |
 | `disks.min_size_gb` | `100` | smaller disks are not shown |
 | `disks.labels` | `{}` | volume label → name shown, e.g. `{ "WD_BLACK_4TB": "Games" }` |
+| `usage.enabled` | `false` | count token usage from the coding agents' local session logs; providers `claude`, `codex`, `antigravity`, for a chart's or footer's `usage` |
+| `usage.codex` | `~/.codex/sessions` | Codex session logs (`token_count` events) |
+| `usage.claude` | `["~/.claude/projects"]` | Claude Code project logs; several folders for several logins, counted as one provider |
+| `usage.antigravity` | `~/.gemini/antigravity/conversations` | Antigravity's per-conversation SQLite databases, read through Windows' own `winsqlite3.dll`. Their format is not documented: the usage is read from each model response's step metadata, and an Antigravity update may change it |
+| `usage.claude_sessions`, `usage.claude_accounts` | none | Claude per login. Claude Code's logs do not say which login made a call, but the Claude desktop app files each session under `<claude_sessions>\<account>\<organization>\local_*.json` (on Windows `~/AppData/Local/Claude-Data/<package>/claude-code-sessions`), and that file's `cliSessionId` is the log's `sessionId`. `claude_accounts`, `{ "<provider>": "<organization folder name>" }`, makes each such organization a provider of its own, still counted in `claude` too. Sessions not started from the desktop app count only in `claude` |
+| `usage.days` | `31` | days of usage kept |
 | `columns` | see the example | the layout, left to right |
 
 ### Values

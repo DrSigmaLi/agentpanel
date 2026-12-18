@@ -9,7 +9,7 @@
                              by default HWiNFO's Gadget output, HKCU\SOFTWARE\HWiNFO64\VSB ValueRaw<index>
                       disks  [ { label, id } ]  one row per physical disk with a drive letter and at least
                              disks.min_size_gb, looked up again every 5 minutes
-                      usage  token usage from the local Codex and Claude Code logs, when usage.enabled
+                      usage  token usage from the local Codex, Claude Code and Antigravity logs, when usage.enabled
   GET /api/sensors  every sensor with its id, hardware, name, type and value: use it to write a layout
   GET /api/series   the "record" sources, one value a minute for 24 h
   GET /m            the phone page; with remote.enabled also on remote.port of every address, where its
@@ -60,7 +60,8 @@ $refs = @($lhmDll, 'System.Net.HttpListener', 'System.Net.Primitives', 'System.N
           'System.Collections.Specialized', 'System.Diagnostics.PerformanceCounter', 'System.ComponentModel.Primitives',
           'Microsoft.Win32.Registry', 'System.Collections', 'System.Linq', 'System.Threading', 'System.Threading.Thread',
           'System.Diagnostics.Process', 'System.Text.Json', 'System.Memory', 'System.Private.CoreLib',
-          'System.Net.NetworkInformation', 'System.Net.Sockets', 'System.Security.Cryptography', 'System.Text.Encodings.Web')
+          'System.Net.NetworkInformation', 'System.Net.Sockets', 'System.Security.Cryptography', 'System.Text.Encodings.Web',
+          'System.Runtime.InteropServices')
 $null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelService.cs') 'AgentPanelService' $refs $cfg.paths.build
 $skip = @($cfg.sensors.skip_hardware) -join ','
 Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated, $Log, $skip))
@@ -74,8 +75,15 @@ $cfgDir = Split-Path -Parent $cfg.file
 if ($cfg.usage.enabled) {
     $codex = Expand-PanelPath ([string]$cfg.usage.codex) $cfgDir
     $claude = @($cfg.usage.claude | Where-Object { $_ } | ForEach-Object { Expand-PanelPath ([string]$_) $cfgDir }) -join ';'
-    [AgentPanelService.Usage]::Start($cfg.paths.data, $codex, $claude, [int]$cfg.usage.days)
-    Write-PanelLog $Log "usage scanning on: codex $codex; claude $claude"
+    $antigravity = Expand-PanelPath ([string]$cfg.usage.antigravity) $cfgDir
+    $sessions = if ($cfg.usage.claude_sessions) { Expand-PanelPath ([string]$cfg.usage.claude_sessions) $cfgDir } else { '' }
+    # claude_accounts: { "<provider>": "<organization id>" }, a hashtable or an object depending on the merge
+    $acc = $cfg.usage.claude_accounts
+    $pairs = if ($acc -is [Collections.IDictionary]) { @($acc.GetEnumerator() | ForEach-Object { @($_.Key, $_.Value) }) }
+             elseif ($acc) { @($acc.PSObject.Properties | ForEach-Object { @($_.Name, $_.Value) }) } else { @() }
+    $accounts = @(for ($i = 0; $i -lt $pairs.Count; $i += 2) { "$($pairs[$i])=$($pairs[$i + 1])" }) -join ';'
+    [AgentPanelService.Usage]::Start($cfg.paths.data, $codex, $claude, $antigravity, $sessions, $accounts, [int]$cfg.usage.days)
+    Write-PanelLog $Log "usage scanning on: codex $codex; claude $claude; antigravity $antigravity; claude logins $(@(for ($i = 0; $i -lt $pairs.Count; $i += 2) { $pairs[$i] }) -join ', ')"
 }
 $record = @($cfg.record | Where-Object { $_ }) -join ','
 if ($record) {

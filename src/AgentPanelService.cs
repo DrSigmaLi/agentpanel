@@ -689,7 +689,7 @@ namespace AgentPanelService
     }
 
     // ---------------------------------------------------------------------- token usage
-    // Token usage of Codex and Claude Code from their local session logs, as TokenMaster counts it.
+    // Token usage of Codex, Claude Code and Antigravity from their local session logs, as TokenMaster counts it.
     //
     // The logs are large (2026-12-18: Codex 54 GB, Claude Code 12.6 GB), so the scan is incremental and
     // reads bytes, not text: per file it keeps the offset read up to, and only lines holding a marker
@@ -702,13 +702,25 @@ namespace AgentPanelService
     //   Claude: an assistant line's message.usage; the same message (message id + request id) is written
     //          on several lines, so each is counted once, at its largest. input = input + cache creation,
     //          cache read = cache_read_input_tokens, total = all four.
+    //          Per login (claude_accounts): the Claude desktop app's session files name the organization each
+    //          session ran under; a log line's sessionId is matched to them (see ReadClaudeSessions).
+    //   Antigravity: one SQLite database per conversation (~\.gemini\antigravity\conversations\*.db); each
+    //          model response is a row of its steps table whose metadata holds the call's usage (see
+    //          ScanAntigravity). Read through Windows' own winsqlite3.dll; per database the last step read.
     // Totals are kept per provider in 10-minute buckets for `Days` days, in <dir>\usage_state.json.
     public static class Usage
     {
         public static bool Enabled;
         public static volatile string Json = "{}";
         public static int Days = 31;
-        static string stateFile, codexRoot;
+        static string stateFile, codexRoot, agRoot, claudeSessions = "";
+        static readonly List<string> Providers = new List<string> { "claude", "codex", "antigravity" };
+        // Claude per login: the Claude desktop app files each session under <sessions>\<account>\<organization>\
+        // local_*.json, whose cliSessionId is the sessionId of the Claude Code log lines. An organization
+        // named in claude_accounts gets a provider of its own (counted in "claude" as well).
+        static readonly Dictionary<string, string> orgProvider = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, string> sessionProvider = new Dictionary<string, string>();
+        static readonly Dictionary<string, long> sessionFileTime = new Dictionary<string, long>();
         static string[] claudeRoots = Array.Empty<string>();
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static readonly System.Text.Json.JsonSerializerOptions JsonOpts = new System.Text.Json.JsonSerializerOptions { IncludeFields = true };
@@ -719,23 +731,40 @@ namespace AgentPanelService
             public Dictionary<string, FileState> Files = new Dictionary<string, FileState>();
             // provider -> 10-minute bucket (unix s / 600) -> { total, input, output, cache read }
             public Dictionary<string, Dictionary<long, long[]>> Buckets = new Dictionary<string, Dictionary<long, long[]>>
-                { ["codex"] = new Dictionary<long, long[]>(), ["claude"] = new Dictionary<long, long[]>() };
+                { ["codex"] = new Dictionary<long, long[]>(), ["claude"] = new Dictionary<long, long[]>(), ["antigravity"] = new Dictionary<long, long[]>() };
         }
         static StateData data = new StateData();
         // Claude messages counted in this run: id -> counted { total, input, output, cache }
         static readonly Dictionary<string, long[]> claudeSeen = new Dictionary<string, long[]>();
         static bool firstPassDone;
 
-        public static void Start(string dir, string codex, string claudeDirs, int days)
+        // claudeAccounts: "<provider>=<organization id>;..." (claudeSessions: the desktop app's session folder).
+        public static void Start(string dir, string codex, string claudeDirs, string antigravity, string claudeSessionsDir, string claudeAccounts, int days)
         {
             Enabled = true; Days = days > 0 ? days : 31;
             Directory.CreateDirectory(dir);
             stateFile = Path.Combine(dir, "usage_state.json");
             codexRoot = codex ?? "";
+            agRoot = antigravity ?? "";
+            claudeSessions = claudeSessionsDir ?? "";
             claudeRoots = (claudeDirs ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var pair in (claudeAccounts ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var kv = pair.Split('=', 2, StringSplitOptions.TrimEntries);
+                if (kv.Length == 2 && kv[0].Length > 0 && kv[1].Length > 0 && !Providers.Contains(kv[0])) { orgProvider[kv[1]] = kv[0]; Providers.Add(kv[0]); }
+            }
             try { if (File.Exists(stateFile)) data = System.Text.Json.JsonSerializer.Deserialize<StateData>(File.ReadAllText(stateFile), JsonOpts) ?? new StateData(); }
             catch (Exception ex) { Service.LogLine("usage state unreadable, starting over: " + ex.Message); data = new StateData(); }
-            foreach (var p in new[] { "codex", "claude" }) if (!data.Buckets.ContainsKey(p)) data.Buckets[p] = new Dictionary<long, long[]>();
+            // a login provider new to the state: read the Claude logs again from the start, so it gets its history
+            if (orgProvider.Values.Any(p => !data.Buckets.ContainsKey(p)))
+            {
+                Service.LogLine("usage: Claude logins added, reading the Claude logs again");
+                data.Buckets["claude"] = new Dictionary<long, long[]>();
+                foreach (var p in orgProvider.Values) data.Buckets[p] = new Dictionary<long, long[]>();
+                foreach (var f in data.Files.Keys.Where(f => claudeRoots.Any(r => f.StartsWith(r, StringComparison.OrdinalIgnoreCase))).ToList()) data.Files.Remove(f);
+            }
+            foreach (var p in Providers) if (!data.Buckets.ContainsKey(p)) data.Buckets[p] = new Dictionary<long, long[]>();
+            foreach (var p in data.Buckets.Keys.Where(p => !Providers.Contains(p)).ToList()) data.Buckets.Remove(p);   // logins no longer configured
             BuildJson();
             new Thread(() =>
             {
@@ -758,9 +787,36 @@ namespace AgentPanelService
             }) { IsBackground = true, Name = "usage", Priority = ThreadPriority.BelowNormal }.Start();
         }
 
+        // The desktop app's session files of the organizations in claude_accounts: cliSessionId -> provider.
+        static void ReadClaudeSessions()
+        {
+            if (orgProvider.Count == 0 || !Directory.Exists(claudeSessions)) return;
+            foreach (var account in Directory.EnumerateDirectories(claudeSessions))
+                foreach (var org in Directory.EnumerateDirectories(account))
+                {
+                    if (!orgProvider.TryGetValue(Path.GetFileName(org), out var prov)) continue;
+                    foreach (var f in Directory.EnumerateFiles(org, "*.json"))
+                    {
+                        long t;
+                        try { t = File.GetLastWriteTimeUtc(f).Ticks; } catch { continue; }
+                        if (sessionFileTime.TryGetValue(f, out var had) && had == t) continue;
+                        sessionFileTime[f] = t;
+                        try
+                        {
+                            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(f));
+                            foreach (var key in new[] { "cliSessionId", "lastAssistantCliSessionId" })
+                                if (doc.RootElement.TryGetProperty(key, out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String && id.GetString() is string s && s.Length > 0)
+                                    sessionProvider[s] = prov;
+                        }
+                        catch { }
+                    }
+                }
+        }
+
         static long ScanAll()
         {
             long bytes = 0;
+            ReadClaudeSessions();
             var cut = DateTime.Now.AddDays(-Days - 2);
             if (Directory.Exists(codexRoot))
                 foreach (var f in Directory.EnumerateFiles(codexRoot, "*.jsonl", SearchOption.AllDirectories))
@@ -776,7 +832,134 @@ namespace AgentPanelService
                         if (!data.Files.ContainsKey(f) && File.GetLastWriteTime(f) < cut) continue;
                         bytes += ScanFile(f, false);
                     }
+            if (Directory.Exists(agRoot))
+                foreach (var f in Directory.EnumerateFiles(agRoot, "*.db", SearchOption.TopDirectoryOnly))
+                {
+                    var wal = f + "-wal";
+                    var mtime = File.GetLastWriteTimeUtc(f);
+                    if (File.Exists(wal)) { var w = File.GetLastWriteTimeUtc(wal); if (w > mtime) mtime = w; }
+                    if (!data.Files.ContainsKey(f) && mtime < cut.ToUniversalTime()) continue;
+                    bytes += ScanAntigravity(f, mtime.Ticks);
+                }
             return bytes;
+        }
+
+        // One Antigravity conversation database: the steps after the last one read. A step that is a model
+        // response carries, in its metadata (protobuf), field 1 = a Timestamp (1 = unix seconds) and field 9 =
+        // the call's usage: 2 = input not served from the cache, 3 = output (9 thinking + 10 reply), 5 = cache
+        // read. Offset is the last step index read; Totals[0] the database's write time when it was read.
+        static long ScanAntigravity(string path, long mtime)
+        {
+            if (!data.Files.TryGetValue(path, out var st)) { st = new FileState { Offset = -1 }; data.Files[path] = st; }
+            if (st.Totals != null && st.Totals.Length == 1 && st.Totals[0] == mtime) return 0;
+            long read = 0;
+            try
+            {
+                using var db = new Sqlite(path);
+                foreach (var (idx, meta) in db.Steps(st.Offset))
+                {
+                    read += meta.Length;
+                    if (idx > st.Offset) st.Offset = idx;
+                    var u = Pb.Bytes(meta, 9);
+                    if (u.IsEmpty) continue;
+                    long secs = Pb.Varint(Pb.Bytes(meta, 1), 1);
+                    if (secs <= 0) continue;
+                    long input = Pb.Varint(u, 2), output = Pb.Varint(u, 3), cache = Pb.Varint(u, 5);
+                    if (input + output + cache > 0)
+                        Add("antigravity", DateTimeOffset.FromUnixTimeSeconds(secs), input + output + cache, input, output, cache);
+                }
+                st.Totals = new[] { mtime };
+            }
+            catch (Exception ex) { if (!firstPassDone) Service.LogLine("antigravity usage: " + Path.GetFileName(path) + ": " + ex.Message); }
+            return read;
+        }
+
+        // The few protobuf reads the Antigravity scan needs: the first field of a number, as a varint or as bytes.
+        static class Pb
+        {
+            static bool Next(ReadOnlySpan<byte> b, ref int i, out int field, out int wire, out long v, out int start, out int len)
+            {
+                field = wire = start = len = 0; v = 0;
+                if (i >= b.Length) return false;
+                ulong key = Read(b, ref i); field = (int)(key >> 3); wire = (int)(key & 7);
+                switch (wire)
+                {
+                    case 0: v = (long)Read(b, ref i); return true;
+                    case 1: i += 8; return i <= b.Length;
+                    case 5: i += 4; return i <= b.Length;
+                    case 2: len = (int)Read(b, ref i); start = i; i += len; return len >= 0 && i <= b.Length;
+                    default: return false;
+                }
+            }
+            static ulong Read(ReadOnlySpan<byte> b, ref int i)
+            {
+                ulong r = 0; int s = 0;
+                while (i < b.Length) { byte x = b[i++]; r |= (ulong)(x & 0x7f) << s; s += 7; if ((x & 0x80) == 0 || s > 63) break; }
+                return r;
+            }
+            public static long Varint(ReadOnlySpan<byte> b, int f)
+            {
+                int i = 0;
+                try { while (Next(b, ref i, out var fi, out var w, out var v, out _, out _)) if (fi == f && w == 0) return v; } catch { }
+                return 0;
+            }
+            public static ReadOnlySpan<byte> Bytes(ReadOnlySpan<byte> b, int f)
+            {
+                int i = 0;
+                try { while (Next(b, ref i, out var fi, out var w, out _, out var s, out var n)) if (fi == f && w == 2) return b.Slice(s, n); } catch { }
+                return ReadOnlySpan<byte>.Empty;
+            }
+        }
+
+        // Read-only access to a SQLite file through winsqlite3.dll, which ships with Windows 10 and 11.
+        sealed class Sqlite : IDisposable
+        {
+            const string Dll = "winsqlite3.dll";
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_open_v2(byte[] name, out IntPtr db, int flags, IntPtr vfs);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_close_v2(IntPtr db);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr stmt, IntPtr tail);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_bind_int64(IntPtr stmt, int i, long v);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_step(IntPtr stmt);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern long sqlite3_column_int64(IntPtr stmt, int i);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern IntPtr sqlite3_column_blob(IntPtr stmt, int i);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_column_bytes(IntPtr stmt, int i);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_finalize(IntPtr stmt);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern IntPtr sqlite3_errmsg(IntPtr db);
+            const int ReadOnly = 0x1, Uri = 0x40, Row = 100, Done = 101;
+            IntPtr db;
+
+            public Sqlite(string path)
+            {
+                var uri = "file:///" + path.Replace('\\', '/').Replace("%", "%25").Replace("?", "%3f").Replace("#", "%23") + "?mode=ro";
+                if (sqlite3_open_v2(Utf8z(uri), out db, ReadOnly | Uri, IntPtr.Zero) != 0) throw new IOException(Error());
+                sqlite3_busy_timeout(db, 2000);
+            }
+            static byte[] Utf8z(string s) => Encoding.UTF8.GetBytes(s + "\0");
+            string Error() => db == IntPtr.Zero ? "open failed" : System.Runtime.InteropServices.Marshal.PtrToStringUTF8(sqlite3_errmsg(db)) ?? "error";
+
+            // (idx, metadata) of the steps after the given index, in order; metadata copied out of SQLite.
+            public List<(long, byte[])> Steps(long after)
+            {
+                var list = new List<(long, byte[])>();
+                if (sqlite3_prepare_v2(db, Utf8z("select idx, metadata from steps where idx > ?1 order by idx"), -1, out var stmt, IntPtr.Zero) != 0) throw new IOException(Error());
+                try
+                {
+                    sqlite3_bind_int64(stmt, 1, after);
+                    int rc;
+                    while ((rc = sqlite3_step(stmt)) == Row)
+                    {
+                        int n = sqlite3_column_bytes(stmt, 1);
+                        var b = new byte[n];
+                        if (n > 0) System.Runtime.InteropServices.Marshal.Copy(sqlite3_column_blob(stmt, 1), b, 0, n);
+                        list.Add((sqlite3_column_int64(stmt, 0), b));
+                    }
+                    if (rc != Done) throw new IOException(Error());
+                }
+                finally { sqlite3_finalize(stmt); }
+                return list;
+            }
+            public void Dispose() { if (db != IntPtr.Zero) { sqlite3_close_v2(db); db = IntPtr.Zero; } }
         }
 
         static DateTime? PathDate(string f)
@@ -883,16 +1066,24 @@ namespace AgentPanelService
             string id = (m.TryGetProperty("id", out var mid) ? mid.GetString() : "") + "|" + (r.TryGetProperty("requestId", out var rid) ? rid.GetString() : "");
             long input = L(u, "input_tokens") + L(u, "cache_creation_input_tokens"), cache = L(u, "cache_read_input_tokens"), output = L(u, "output_tokens");
             var now = new[] { input + cache + output, input, output, cache };
+            string login = r.TryGetProperty("sessionId", out var sid) && sid.ValueKind == System.Text.Json.JsonValueKind.String
+                && sessionProvider.TryGetValue(sid.GetString() ?? "", out var lp) ? lp : null;
             if (id.Length > 1 && claudeSeen.TryGetValue(id, out var had))
             {
                 var d = new long[4];
                 bool more = false;
                 for (int i = 0; i < 4; i++) { d[i] = Math.Max(0, now[i] - had[i]); if (d[i] > 0) more = true; had[i] = Math.Max(had[i], now[i]); }
-                if (more) Add("claude", ts, d[0], d[1], d[2], d[3]);
+                if (more) AddClaude(login, ts, d);
                 return;
             }
             if (id.Length > 1) claudeSeen[id] = (long[])now.Clone();
-            if (now[0] > 0) Add("claude", ts, now[0], now[1], now[2], now[3]);
+            if (now[0] > 0) AddClaude(login, ts, now);
+        }
+
+        static void AddClaude(string login, DateTimeOffset ts, long[] d)
+        {
+            Add("claude", ts, d[0], d[1], d[2], d[3]);
+            if (login != null) Add(login, ts, d[0], d[1], d[2], d[3]);
         }
 
         static void Prune()
@@ -919,9 +1110,10 @@ namespace AgentPanelService
             long todayKey = new DateTimeOffset(DateTime.Today).ToUnixTimeSeconds() / 600;
             long k7 = nowKey - 7 * 144, k30 = nowKey - 30 * 144;
             bool first = true;
-            foreach (var p in new[] { "claude", "codex" })
+            foreach (var p in Providers)
             {
                 var b = data.Buckets[p];
+                if (p == "antigravity" && b.Count == 0 && !Directory.Exists(agRoot)) continue;
                 long today = 0, d7 = 0, d30 = 0, tin = 0, tout = 0, tcache = 0;
                 foreach (var kv in b)
                 {

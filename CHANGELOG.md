@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Token usage.** A third usage provider, `antigravity`, read from Antigravity's per-conversation SQLite
+  databases through Windows' own `winsqlite3.dll` (no new dependency); `usage.antigravity` sets the folder. Claude
+  usage can be split per login (`usage.claude_accounts`), from the Claude desktop app's session files.
+
 - **Languages.** English and Chinese throughout: the panel and desktop cards (the renderer's own words and dates), the
   phone page, the settings (field names in English too) and the tray menu. `language` defaults to `"auto"`: Windows'
   display language, a phone's own on the phone page. A change takes effect at once (the menu is rebuilt, the settings
