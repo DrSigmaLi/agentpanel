@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-19
 
 - **Agents page.** Quota bars count down: their length is the share left, green to red, with the mark at the time left.
   A card can have a third bar (`extra`), e.g. Claude's separate Fable weekly limit. The chart follows TokenMaster: quota
@@ -13,10 +13,19 @@
   databases through Windows' own `winsqlite3.dll` (no new dependency); `usage.antigravity` sets the folder. Claude
   usage can be split per login (`usage.claude_accounts`), from the Claude desktop app's session files.
 
-- **Languages.** English and Chinese throughout: the panel and desktop cards (the renderer's own words and dates), the
-  phone page, the settings (field names in English too) and the tray menu. `language` defaults to `"auto"`: Windows'
-  display language, a phone's own on the phone page. A change takes effect at once (the menu is rebuilt, the settings
-  page reloads, the renderer restarts).
+## 0.2.0 — 2026-12-18
+
+The panel without a bar screen: on a phone, as cards on the desktop, or full screen on any screen.
+
+- **Phone page.** `/m` shows the pages on a phone or tablet, laid out for its screen. With `remote.enabled` the data
+  service also serves it on `remote.port` of every address: GET only, each data request with an access key, and
+  `install.ps1` adds a firewall rule for Private networks and the local subnet.
+
+- **Desktop mode.** `desktop` puts corner areas on any screen as small topmost, click-through cards: clear of the taskbar,
+  scaled with the screen, faded under the mouse, hidden behind a full-screen window, toggled by a hotkey or the tray
+  menu. Without a bar screen the renderer draws only these. Three arrangements: `corners`, `group` (all at one anchor,
+  vertical or horizontal) and `free` (anchor plus offset). The settings page's **Desktop** tab draws the chosen screen
+  to scale and places the cards by dragging. The renderer writes the screens to `screens.json`, served as `/api/screens`.
 
 - **Display mode.** A tray submenu chooses where the panel shows: the full-screen panel on any screen (`panel.screen`;
   a screen of another shape gets the panel scaled to fit and centred) or none, the desktop cards on any screen or
@@ -27,20 +36,38 @@
 - **Settings window.** The settings open in a window of their own (WebView2, `agentpanel_display.ps1 -Settings`): one at a
   time, its own taskbar icon, dark title bar, size and place kept. `get_dependencies.ps1` fetches the WebView2 DLLs
   (`-Only` picks packages); without them the settings open in the browser as before.
+
 - **Tray menu.** Reordered by use (status, Open settings, Page, Show on desktop, Pause; Troubleshoot ▸; Quit) and drawn
   in the Windows 11 style, dark or light with the system. A left click opens the settings.
+
+- **Languages.** English and Chinese throughout: the panel and desktop cards (the renderer's own words and dates), the
+  phone page, the settings (field names in English too) and the tray menu. `language` defaults to `"auto"`: Windows'
+  display language, a phone's own on the phone page. A change takes effect at once (the menu is rebuilt, the settings
+  page reloads, the renderer restarts).
+
 - **Controller.** Ends a renderer left running by an earlier controller before starting its own, with one WMI query.
+
 - **Removed:** switching to another panel program (`alternate`, `switch_panel.ps1` and its menu item).
 
-- **Desktop mode.** `desktop` puts corner areas on any screen as small topmost, click-through cards: clear of the taskbar,
-  scaled with the screen, faded under the mouse, hidden behind a full-screen window, toggled by a hotkey or the tray
-  menu. Without a bar screen the renderer draws only these. Three arrangements: `corners`, `group` (all at one anchor,
-  vertical or horizontal) and `free` (anchor plus offset). The settings page's **Desktop** tab draws the chosen screen
-  to scale and places the cards by dragging. The renderer writes the screens to `screens.json`, served as `/api/screens`.
+## 0.1.1 — 2026-12-18
 
-- **Phone page.** `/m` shows the pages on a phone or tablet, laid out for its screen. With `remote.enabled` the data
-  service also serves it on `remote.port` of every address: GET only, each data request with an access key, and
-  `install.ps1` adds a firewall rule for Private networks and the local subnet.
+- **Pages.** Besides the columns panel, a page can be a **corners** page: the panel steps aside so the desktop
+  wallpaper shows, and up to four small transparent click-through areas (a clock, or up to four rings) sit in the
+  screen's corners. Pages switch with global hotkeys or a tray submenu; the page shown is kept in `page.txt`. Text
+  with CJK characters falls back to Microsoft YaHei UI. `config.example.json` has a wallpaper page with corner areas.
+- **Token usage and recorded values.** With `usage` the data service reads the local Codex and Claude Code session
+  logs incrementally (only token-count lines, 10-minute totals per provider kept for 31 days) and serves them in
+  `/api/state` as `usage` (today, 7 days, 30 days, today's input / output / cache read, the last 24 h). `record`
+  samples chosen sources once a minute, keeps 24 h across restarts, and serves them at `/api/series`.
+- **Agents page.** Four agent cards with 5-hour and 7-day quota bars and a 24-hour chart each, token-usage footers and
+  a compact device column. A value may be `usage:<provider>.<field>`. Pages have static backgrounds of their own.
+- **Settings page.** `/settings` in the browser: pages as tabs, a live preview drawn by the renderer from the unsaved
+  draft, areas picked on it, content kinds and an editor for the values. Saving writes the configuration (the
+  previous file kept as `.bak`; `POST /api/config` only with the panel's own header and origin) and restarts the
+  panel with it; the controller reloads pages and hotkeys. The tray menu gets Settings.
+- **Wallpaper Engine.** While a full-screen page covers the bar screen, that screen's wallpaper is closed, and opened
+  again for a corners page; the controller gives it back on pause, on exit and after a renderer crash.
+- **README:** the load measured per page.
 
 ## 0.1.0 — 2026-12-18
 
