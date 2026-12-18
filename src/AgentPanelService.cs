@@ -6,8 +6,11 @@
 // and each sensor's id string are cached, not rebuilt every second. Disks (label, LibreHardwareMonitor
 // id) are looked up by the PowerShell host every 5 minutes and handed over with SetDisks.
 //
-//   GET /api/state    { "t", "elevated", "lhm": { id: value }, "ext": { index: value }, "disks": [ { label, id } ] }
+//   GET /api/state    { "t", "elevated", "lhm": { id: value }, "ext": { index: value }, "disks": [ { label, id } ],
+//                       "usage": { "claude": {...}, "codex": {...} } }   (usage: when scanning is on, see Usage)
 //   GET /api/sensors  [ { "id", "hardware", "name", "type", "value" } ]: every sensor, for writing a layout
+//   GET /api/series   { "step": 60, "end": unix s, "data": { source: [24 h of values, oldest first, null = none] } }
+//                     the sources of the configuration's "record", sampled once a minute (see Series)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -198,6 +201,7 @@ namespace AgentPanelService
             }
             sb.Append("},\"ext\":{");
             first = true;
+            var extNow = new Dictionary<string, double>();
             using (var key = extPath.Length > 0 ? extRoot.OpenSubKey(extPath) : null)
             {
                 if (key != null)
@@ -209,17 +213,30 @@ namespace AgentPanelService
                         // HWiNFO may write a thousands separator ("1,376")
                         var raw = Convert.ToString(key.GetValue(name), Inv)?.Replace(",", "") ?? "";
                         if (!double.TryParse(raw, NumberStyles.Float, Inv, out var d)) continue;
+                        extNow[idx] = d;
                         if (!first) sb.Append(','); first = false;
                         Str(sb, idx); sb.Append(':'); sb.Append(d.ToString("R", Inv));
                     }
             }
-            sb.Append("},\"disks\":").Append(disksJson).Append('}');
+            sb.Append("},\"disks\":").Append(disksJson);
+            if (Usage.Enabled) sb.Append(",\"usage\":").Append(Usage.Json);
+            sb.Append('}');
             stateJson = Encoding.UTF8.GetBytes(sb.ToString());
+            Series.Offer(LhmValue, extNow);
 
             samples++;
             if (samples == 30)
                 Log("update cost over the first 30 samples, total ms (wall / thread CPU): " +
                     string.Join(", ", costMs.Select(kv => kv.Key + " " + kv.Value.ToString("F0", Inv) + " / " + cpuMs[kv.Key].ToString("F0", Inv))));
+        }
+
+        // The current value of one LibreHardwareMonitor sensor, by id (for Series, once a minute).
+        static double? LhmValue(string id)
+        {
+            lock (sensorLock)
+                foreach (var (s, sid, _) in sensors)
+                    if (sid == id) { var v = s.Value; return v.HasValue && !float.IsNaN(v.Value) ? v.Value : (double?)null; }
+            return null;
         }
 
         static byte[] SensorsJson()
@@ -261,6 +278,7 @@ namespace AgentPanelService
             {
                 case "/api/state": Send(ctx, 200, Json, stateJson); break;
                 case "/api/sensors": Send(ctx, 200, Json, SensorsJson()); break;
+                case "/api/series": Send(ctx, 200, Json, Series.Json()); break;
                 default: Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); break;
             }
         }
@@ -297,5 +315,353 @@ namespace AgentPanelService
                 }
             }) { IsBackground = true, Name = "http" }.Start();
         }
+
+        internal static void LogLine(string m) => Log(m);
+    }
+
+    // ---------------------------------------------------------------------- token usage
+    // Token usage of Codex and Claude Code from their local session logs, as TokenMaster counts it.
+    //
+    // The logs are large (2026-12-18: Codex 54 GB, Claude Code 12.6 GB), so the scan is incremental and
+    // reads bytes, not text: per file it keeps the offset read up to, and only lines holding a marker
+    // ("token_count" for Codex, "usage" in an assistant line for Claude) are parsed. Nothing but token
+    // counts and timestamps is read out of a line; no prompt or reply text is kept.
+    //   Codex: each token_count event carries the session's cumulative total_token_usage; the usage of a
+    //          turn is the difference to the previous event of the same file. input_tokens includes the
+    //          cached part: input = input - cached, cache read = cached, output = output_tokens (reasoning
+    //          included), total = total_tokens.
+    //   Claude: an assistant line's message.usage; the same message (message id + request id) is written
+    //          on several lines, so each is counted once, at its largest. input = input + cache creation,
+    //          cache read = cache_read_input_tokens, total = all four.
+    // Totals are kept per provider in 10-minute buckets for `Days` days, in <dir>\usage_state.json.
+    public static class Usage
+    {
+        public static bool Enabled;
+        public static volatile string Json = "{}";
+        public static int Days = 31;
+        static string stateFile, codexRoot;
+        static string[] claudeRoots = Array.Empty<string>();
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        static readonly System.Text.Json.JsonSerializerOptions JsonOpts = new System.Text.Json.JsonSerializerOptions { IncludeFields = true };
+
+        public sealed class FileState { public long Offset; public long[] Totals; }   // Totals (Codex): input, cached, output, total
+        public sealed class StateData
+        {
+            public Dictionary<string, FileState> Files = new Dictionary<string, FileState>();
+            // provider -> 10-minute bucket (unix s / 600) -> { total, input, output, cache read }
+            public Dictionary<string, Dictionary<long, long[]>> Buckets = new Dictionary<string, Dictionary<long, long[]>>
+                { ["codex"] = new Dictionary<long, long[]>(), ["claude"] = new Dictionary<long, long[]>() };
+        }
+        static StateData data = new StateData();
+        // Claude messages counted in this run: id -> counted { total, input, output, cache }
+        static readonly Dictionary<string, long[]> claudeSeen = new Dictionary<string, long[]>();
+        static bool firstPassDone;
+
+        public static void Start(string dir, string codex, string claudeDirs, int days)
+        {
+            Enabled = true; Days = days > 0 ? days : 31;
+            Directory.CreateDirectory(dir);
+            stateFile = Path.Combine(dir, "usage_state.json");
+            codexRoot = codex ?? "";
+            claudeRoots = (claudeDirs ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            try { if (File.Exists(stateFile)) data = System.Text.Json.JsonSerializer.Deserialize<StateData>(File.ReadAllText(stateFile), JsonOpts) ?? new StateData(); }
+            catch (Exception ex) { Service.LogLine("usage state unreadable, starting over: " + ex.Message); data = new StateData(); }
+            foreach (var p in new[] { "codex", "claude" }) if (!data.Buckets.ContainsKey(p)) data.Buckets[p] = new Dictionary<long, long[]>();
+            BuildJson();
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    var sw = Stopwatch.StartNew();
+                    try
+                    {
+                        long bytes = ScanAll();
+                        Prune();
+                        if (bytes > 0 || !firstPassDone) Save();
+                        if (!firstPassDone || sw.ElapsedMilliseconds > 5000)
+                            Service.LogLine($"usage scan: {bytes / 1048576.0:F0} MB read in {sw.ElapsedMilliseconds / 1000.0:F1} s, {data.Files.Count} files known");
+                        firstPassDone = true;
+                        BuildJson();
+                    }
+                    catch (Exception ex) { Service.LogLine("usage scan failed: " + ex.Message); }
+                    Thread.Sleep(60000);
+                }
+            }) { IsBackground = true, Name = "usage", Priority = ThreadPriority.BelowNormal }.Start();
+        }
+
+        static long ScanAll()
+        {
+            long bytes = 0;
+            var cut = DateTime.Now.AddDays(-Days - 2);
+            if (Directory.Exists(codexRoot))
+                foreach (var f in Directory.EnumerateFiles(codexRoot, "*.jsonl", SearchOption.AllDirectories))
+                {
+                    // sessions\YYYY\MM\DD\rollout-...: a file not seen before is skipped when its day is past
+                    if (!data.Files.ContainsKey(f) && PathDate(f) is DateTime d && d < cut) continue;
+                    bytes += ScanFile(f, true);
+                }
+            foreach (var root in claudeRoots)
+                if (Directory.Exists(root))
+                    foreach (var f in Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories))
+                    {
+                        if (!data.Files.ContainsKey(f) && File.GetLastWriteTime(f) < cut) continue;
+                        bytes += ScanFile(f, false);
+                    }
+            return bytes;
+        }
+
+        static DateTime? PathDate(string f)
+        {
+            var parts = f.Split(Path.DirectorySeparatorChar);
+            for (int i = 0; i + 2 < parts.Length; i++)
+                if (parts[i].Length == 4 && int.TryParse(parts[i], out var y) && int.TryParse(parts[i + 1], out var m) && int.TryParse(parts[i + 2], out var dd)
+                    && y > 2000 && m >= 1 && m <= 12 && dd >= 1 && dd <= 31)
+                    return new DateTime(y, m, dd);
+            return null;
+        }
+
+        static readonly byte[] CodexMark = Encoding.UTF8.GetBytes("\"token_count\"");
+        static readonly byte[] ClaudeMark = Encoding.UTF8.GetBytes("\"usage\"");
+
+        // Read the part of a file written since the last scan; returns the bytes read.
+        static long ScanFile(string path, bool codex)
+        {
+            long len;
+            try { len = new FileInfo(path).Length; } catch { return 0; }
+            if (!data.Files.TryGetValue(path, out var st)) { st = new FileState(); data.Files[path] = st; }
+            if (len < st.Offset) { st.Offset = 0; st.Totals = null; }   // rewritten
+            if (len == st.Offset) return 0;
+            var mark = codex ? CodexMark : ClaudeMark;
+            long read = 0;
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+                fs.Seek(st.Offset, SeekOrigin.Begin);
+                var buf = new byte[1 << 20];
+                int filled = 0;
+                while (true)
+                {
+                    int n = fs.Read(buf, filled, buf.Length - filled);
+                    if (n <= 0) break;
+                    read += n; filled += n;
+                    var span = new ReadOnlySpan<byte>(buf, 0, filled);
+                    int lastNl = span.LastIndexOf((byte)'\n');
+                    if (lastNl < 0)
+                    {
+                        // one line longer than the buffer: grow it
+                        if (filled == buf.Length) Array.Resize(ref buf, buf.Length * 2);
+                        continue;
+                    }
+                    var whole = span.Slice(0, lastNl + 1);
+                    if (whole.IndexOf(mark) >= 0)
+                    {
+                        int pos = 0;
+                        while (pos < whole.Length)
+                        {
+                            int nl = whole.Slice(pos).IndexOf((byte)'\n');
+                            var line = whole.Slice(pos, nl);
+                            if (line.IndexOf(mark) >= 0) { try { if (codex) Codex(line, st); else Claude(line); } catch { } }
+                            pos += nl + 1;
+                        }
+                    }
+                    st.Offset += lastNl + 1;
+                    int rest = filled - (lastNl + 1);
+                    Buffer.BlockCopy(buf, lastNl + 1, buf, 0, rest);
+                    filled = rest;
+                }
+            }
+            catch (IOException) { }
+            return read;
+        }
+
+        static long L(System.Text.Json.JsonElement e, string n) =>
+            e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetInt64() : 0;
+
+        static void Add(string provider, DateTimeOffset ts, long total, long input, long output, long cache)
+        {
+            if (ts < DateTimeOffset.UtcNow.AddDays(-Days)) return;
+            var b = data.Buckets[provider];
+            long key = ts.ToUnixTimeSeconds() / 600;
+            if (!b.TryGetValue(key, out var a)) { a = new long[4]; b[key] = a; }
+            a[0] += total; a[1] += input; a[2] += output; a[3] += cache;
+        }
+
+        static void Codex(ReadOnlySpan<byte> line, FileState st)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line.ToArray());
+            var r = doc.RootElement;
+            if (!r.TryGetProperty("payload", out var p) || !p.TryGetProperty("info", out var info) || info.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            if (!info.TryGetProperty("total_token_usage", out var u)) return;
+            if (!r.TryGetProperty("timestamp", out var tsEl) || !DateTimeOffset.TryParse(tsEl.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var ts)) return;
+            var now = new[] { L(u, "input_tokens"), L(u, "cached_input_tokens"), L(u, "output_tokens"), L(u, "total_tokens") };
+            var prev = st.Totals ?? new long[4];
+            var d = new long[4];
+            bool reset = false;
+            for (int i = 0; i < 4; i++) { d[i] = now[i] - prev[i]; if (d[i] < 0) reset = true; }
+            if (reset) d = now;   // a new session in the same file: count from zero
+            st.Totals = now;
+            if (d[3] <= 0) return;
+            Add("codex", ts, d[3], d[0] - d[1], d[2], d[1]);
+        }
+
+        static void Claude(ReadOnlySpan<byte> line)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line.ToArray());
+            var r = doc.RootElement;
+            if (!r.TryGetProperty("type", out var t) || t.GetString() != "assistant") return;
+            if (!r.TryGetProperty("message", out var m) || !m.TryGetProperty("usage", out var u)) return;
+            if (!r.TryGetProperty("timestamp", out var tsEl) || !DateTimeOffset.TryParse(tsEl.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var ts)) return;
+            string id = (m.TryGetProperty("id", out var mid) ? mid.GetString() : "") + "|" + (r.TryGetProperty("requestId", out var rid) ? rid.GetString() : "");
+            long input = L(u, "input_tokens") + L(u, "cache_creation_input_tokens"), cache = L(u, "cache_read_input_tokens"), output = L(u, "output_tokens");
+            var now = new[] { input + cache + output, input, output, cache };
+            if (id.Length > 1 && claudeSeen.TryGetValue(id, out var had))
+            {
+                var d = new long[4];
+                bool more = false;
+                for (int i = 0; i < 4; i++) { d[i] = Math.Max(0, now[i] - had[i]); if (d[i] > 0) more = true; had[i] = Math.Max(had[i], now[i]); }
+                if (more) Add("claude", ts, d[0], d[1], d[2], d[3]);
+                return;
+            }
+            if (id.Length > 1) claudeSeen[id] = (long[])now.Clone();
+            if (now[0] > 0) Add("claude", ts, now[0], now[1], now[2], now[3]);
+        }
+
+        static void Prune()
+        {
+            long cut = DateTimeOffset.UtcNow.AddDays(-Days).ToUnixTimeSeconds() / 600;
+            foreach (var b in data.Buckets.Values)
+                foreach (var k in b.Keys.Where(k => k < cut).ToList()) b.Remove(k);
+            foreach (var f in data.Files.Keys.Where(f => !File.Exists(f)).ToList()) data.Files.Remove(f);
+            if (claudeSeen.Count > 400000) claudeSeen.Clear();
+        }
+
+        static void Save()
+        {
+            var tmp = stateFile + ".tmp";
+            File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(data, JsonOpts));
+            File.Move(tmp, stateFile, true);
+        }
+
+        // { "<provider>": { today, d7, d30, today_in, today_out, today_cache, rate24h: [144 totals, oldest first] }, "ready" }
+        static void BuildJson()
+        {
+            var sb = new StringBuilder("{");
+            long nowKey = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 600;
+            long todayKey = new DateTimeOffset(DateTime.Today).ToUnixTimeSeconds() / 600;
+            long k7 = nowKey - 7 * 144, k30 = nowKey - 30 * 144;
+            bool first = true;
+            foreach (var p in new[] { "claude", "codex" })
+            {
+                var b = data.Buckets[p];
+                long today = 0, d7 = 0, d30 = 0, tin = 0, tout = 0, tcache = 0;
+                foreach (var kv in b)
+                {
+                    if (kv.Key > k30) d30 += kv.Value[0];
+                    if (kv.Key > k7) d7 += kv.Value[0];
+                    if (kv.Key >= todayKey) { today += kv.Value[0]; tin += kv.Value[1]; tout += kv.Value[2]; tcache += kv.Value[3]; }
+                }
+                if (!first) sb.Append(','); first = false;
+                sb.Append('"').Append(p).Append("\":{\"today\":").Append(today.ToString(Inv)).Append(",\"d7\":").Append(d7.ToString(Inv))
+                  .Append(",\"d30\":").Append(d30.ToString(Inv)).Append(",\"today_in\":").Append(tin.ToString(Inv))
+                  .Append(",\"today_out\":").Append(tout.ToString(Inv)).Append(",\"today_cache\":").Append(tcache.ToString(Inv)).Append(",\"rate24h\":[");
+                for (long k = nowKey - 143; k <= nowKey; k++)
+                {
+                    if (k > nowKey - 143) sb.Append(',');
+                    sb.Append((b.TryGetValue(k, out var a) ? a[0] : 0).ToString(Inv));
+                }
+                sb.Append("]}");
+            }
+            sb.Append(",\"ready\":").Append(firstPassDone ? "true" : "false").Append('}');
+            Json = sb.ToString();
+        }
+    }
+
+    // ---------------------------------------------------------------------- minute series
+    // The sources of the configuration's "record" ("ext:944", "lhm:<id>"), sampled once a minute and
+    // kept for 24 hours in <dir>\series.json, for charts that outlive a restart.
+    public static class Series
+    {
+        const int Keep = 1440;
+        static string file;
+        static string[] sources = Array.Empty<string>();
+        static readonly Dictionary<string, double?[]> data = new Dictionary<string, double?[]>();
+        static long lastMinute = -1;
+        static readonly object gate = new object();
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        public static void Start(string dir, string sourceList)
+        {
+            sources = (sourceList ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (sources.Length == 0) return;
+            Directory.CreateDirectory(dir);
+            file = Path.Combine(dir, "series.json");
+            long nowMin = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
+            foreach (var s in sources) data[s] = new double?[Keep];
+            try
+            {
+                if (File.Exists(file))
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                    long end = doc.RootElement.GetProperty("end").GetInt64() / 60;
+                    foreach (var p in doc.RootElement.GetProperty("data").EnumerateObject())
+                    {
+                        if (!data.TryGetValue(p.Name, out var arr)) continue;
+                        var vals = p.Value.EnumerateArray().ToArray();
+                        for (int i = 0; i < vals.Length; i++)
+                        {
+                            long minute = end - (vals.Length - 1 - i);
+                            long slot = minute - (nowMin - Keep + 1);
+                            if (slot >= 0 && slot < Keep && vals[i].ValueKind == System.Text.Json.JsonValueKind.Number) arr[slot] = vals[i].GetDouble();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { Service.LogLine("series file unreadable, starting over: " + ex.Message); }
+            lastMinute = nowMin;
+        }
+
+        // Called every second by the sampler; takes a sample when a new minute has begun.
+        public static void Offer(Func<string, double?> lhm, Dictionary<string, double> ext)
+        {
+            if (sources.Length == 0) return;
+            long nowMin = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
+            if (nowMin == lastMinute) return;
+            lock (gate)
+            {
+                int shift = (int)Math.Min(Keep, Math.Max(1, nowMin - lastMinute));
+                foreach (var s in sources)
+                {
+                    var arr = data[s];
+                    Array.Copy(arr, shift, arr, 0, Keep - shift);
+                    for (int i = Keep - shift; i < Keep; i++) arr[i] = null;
+                    double? v = s.StartsWith("ext:", StringComparison.Ordinal) ? (ext.TryGetValue(s.Substring(4), out var e) ? e : (double?)null)
+                              : s.StartsWith("lhm:", StringComparison.Ordinal) ? lhm(s.Substring(4)) : null;
+                    arr[Keep - 1] = v;
+                }
+                lastMinute = nowMin;
+                if (nowMin % 5 == 0) { try { File.WriteAllBytes(file + ".tmp", Build(nowMin)); File.Move(file + ".tmp", file, true); } catch { } }
+            }
+        }
+
+        static byte[] Build(long nowMin)
+        {
+            var sb = new StringBuilder("{\"step\":60,\"end\":").Append((nowMin * 60).ToString(Inv)).Append(",\"data\":{");
+            bool first = true;
+            foreach (var kv in data)
+            {
+                if (!first) sb.Append(','); first = false;
+                sb.Append('"').Append(kv.Key).Append("\":[");
+                for (int i = 0; i < Keep; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    var v = kv.Value[i];
+                    sb.Append(v.HasValue ? Math.Round(v.Value, 2).ToString("R", Inv) : "null");
+                }
+                sb.Append(']');
+            }
+            return Encoding.UTF8.GetBytes(sb.Append("}}").ToString());
+        }
+
+        public static byte[] Json() { lock (gate) return Build(lastMinute < 0 ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60 : lastMinute); }
     }
 }

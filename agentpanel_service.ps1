@@ -9,7 +9,9 @@
                              by default HWiNFO's Gadget output, HKCU\SOFTWARE\HWiNFO64\VSB ValueRaw<index>
                       disks  [ { label, id } ]  one row per physical disk with a drive letter and at least
                              disks.min_size_gb, looked up again every 5 minutes
+                      usage  token usage from the local Codex and Claude Code logs, when usage.enabled
   GET /api/sensors  every sensor with its id, hardware, name, type and value: use it to write a layout
+  GET /api/series   the "record" sources, one value a minute for 24 h
 
   The per-second work runs in src\AgentPanelService.cs, compiled by Add-Type at start and cached under
   paths.build by the file's hash. This script loads it, looks up the disks every 5 minutes, and keeps
@@ -55,12 +57,26 @@ Get-ChildItem -LiteralPath $cfg.paths.lhm -Filter *.dll | ForEach-Object { Add-T
 $refs = @($lhmDll, 'System.Net.HttpListener', 'System.Net.Primitives', 'System.Net.WebHeaderCollection',
           'System.Collections.Specialized', 'System.Diagnostics.PerformanceCounter', 'System.ComponentModel.Primitives',
           'Microsoft.Win32.Registry', 'System.Collections', 'System.Linq', 'System.Threading', 'System.Threading.Thread',
-          'System.Diagnostics.Process', 'System.Private.CoreLib')
+          'System.Diagnostics.Process', 'System.Text.Json', 'System.Memory', 'System.Private.CoreLib')
 $null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelService.cs') 'AgentPanelService' $refs $cfg.paths.build
 $skip = @($cfg.sensors.skip_hardware) -join ','
 Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated, $Log, $skip))
 [AgentPanelService.Service]::SetExternal([string]$cfg.external.registry_key, [string]$cfg.external.value_prefix)
 [AgentPanelService.Service]::StorageSeconds = [int]$cfg.sensors.storage_seconds
+
+# ------------------------------------------------------------------ token usage and minute series
+$cfgDir = Split-Path -Parent $cfg.file
+if ($cfg.usage.enabled) {
+    $codex = Expand-PanelPath ([string]$cfg.usage.codex) $cfgDir
+    $claude = @($cfg.usage.claude | Where-Object { $_ } | ForEach-Object { Expand-PanelPath ([string]$_) $cfgDir }) -join ';'
+    [AgentPanelService.Usage]::Start($cfg.paths.data, $codex, $claude, [int]$cfg.usage.days)
+    Write-PanelLog $Log "usage scanning on: codex $codex; claude $claude"
+}
+$record = @($cfg.record | Where-Object { $_ }) -join ','
+if ($record) {
+    [AgentPanelService.Series]::Start($cfg.paths.data, $record)
+    Write-PanelLog $Log "recording every minute: $record"
+}
 
 # ------------------------------------------------------------------ disks
 $labels = $cfg.disks.labels
