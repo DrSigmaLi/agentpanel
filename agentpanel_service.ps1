@@ -1,0 +1,106 @@
+<#
+.SYNOPSIS
+  Agent Panel data service: reads the sensors and serves them as JSON on 127.0.0.1.
+
+.DESCRIPTION
+  GET /api/state    refreshed every second:
+                      lhm    { "<LibreHardwareMonitor sensor id>": value }  CPU, GPU, memory, DIMMs, disks
+                      ext    { "<index>": value }  external values from the registry (config "external"):
+                             by default HWiNFO's Gadget output, HKCU\SOFTWARE\HWiNFO64\VSB ValueRaw<index>
+                      disks  [ { label, id } ]  one row per physical disk with a drive letter and at least
+                             disks.min_size_gb, looked up again every 5 minutes
+  GET /api/sensors  every sensor with its id, hardware, name, type and value: use it to write a layout
+
+  The per-second work runs in src\AgentPanelService.cs, compiled by Add-Type at start and cached under
+  paths.build by the file's hash. This script loads it, looks up the disks every 5 minutes, and keeps
+  the process alive.
+
+  Run it elevated (CPU and DIMM temperatures, disk SMART need it): install.ps1 registers it as a
+  scheduled task at the highest run level.
+
+.PARAMETER Config
+  The configuration file. Default: ~\.config\agentpanel\config.json, else config.example.json.
+.PARAMETER Port
+  Overrides the configured port (for a test instance beside the running one).
+.PARAMETER LogDir
+  Overrides paths.logs.
+#>
+param(
+    [string] $Config,
+    [int] $Port,
+    [string] $LogDir
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\common.ps1')
+$Log = Join-Path $HOME '.config\agentpanel\service.log'
+trap { Write-PanelLog $Log "fatal: $($_.Exception.Message)"; exit 1 }
+
+$cfg = Get-PanelConfig $Config
+if (-not $Port) { $Port = [int]$cfg.port }
+if (-not $LogDir) { $LogDir = $cfg.paths.logs }
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+$Log = Join-Path $LogDir 'service.log'
+
+$mutex = [Threading.Mutex]::new($false, "Global\AgentPanelService_$Port")
+if (-not $mutex.WaitOne(0)) { Write-PanelLog $Log 'another instance is running; exiting'; exit 0 }
+
+$elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+Write-PanelLog $Log "service starting, port $Port, elevated $elevated, pid $PID, config $($cfg.file)"
+
+# ------------------------------------------------------------------ load LibreHardwareMonitor, compile the core
+$lhmDll = Join-Path $cfg.paths.lhm 'LibreHardwareMonitorLib.dll'
+if (-not (Test-Path -LiteralPath $lhmDll)) { throw "LibreHardwareMonitorLib.dll not found in $($cfg.paths.lhm): run get_dependencies.ps1" }
+Get-ChildItem -LiteralPath $cfg.paths.lhm -Filter *.dll | ForEach-Object { Add-Type -Path $_.FullName }
+$refs = @($lhmDll, 'System.Net.HttpListener', 'System.Net.Primitives', 'System.Net.WebHeaderCollection',
+          'System.Collections.Specialized', 'System.Diagnostics.PerformanceCounter', 'System.ComponentModel.Primitives',
+          'Microsoft.Win32.Registry', 'System.Collections', 'System.Linq', 'System.Threading', 'System.Threading.Thread',
+          'System.Diagnostics.Process', 'System.Private.CoreLib')
+$null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelService.cs') 'AgentPanelService' $refs $cfg.paths.build
+$skip = @($cfg.sensors.skip_hardware) -join ','
+Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated, $Log, $skip))
+[AgentPanelService.Service]::SetExternal([string]$cfg.external.registry_key, [string]$cfg.external.value_prefix)
+[AgentPanelService.Service]::StorageSeconds = [int]$cfg.sensors.storage_seconds
+
+# ------------------------------------------------------------------ disks
+$labels = $cfg.disks.labels
+$minSize = [double]$cfg.disks.min_size_gb * 1GB
+function Get-PanelDisks {
+    $lhmIds = @([AgentPanelService.Service]::StorageIds())
+    $parts = Get-Partition | Where-Object DriveLetter | Sort-Object DriveLetter
+    $rows = foreach ($g in ($parts | Group-Object DiskNumber)) {
+        $n = [int]$g.Name
+        $pd = Get-PhysicalDisk | Where-Object { [int]$_.DeviceId -eq $n }
+        if (-not $pd -or $pd.Size -lt $minSize) { continue }
+        $letters = @($g.Group | ForEach-Object { [string]$_.DriveLetter })
+        $names = @($letters | ForEach-Object {
+            $l = (Get-Volume -DriveLetter $_).FileSystemLabel
+            if ($labels -and $labels.Contains($l)) { $labels[$l] } else { $l } })
+        $kind = if ($pd.BusType -eq 'NVMe') { 'nvme' } elseif ($pd.MediaType -eq 'SSD') { 'ssd' } else { 'hdd' }
+        $id = "/$kind/$n"
+        if ($lhmIds.Count -and $lhmIds -notcontains $id) {
+            $alt = $lhmIds | Where-Object { $_ -match "/$n$" } | Select-Object -First 1
+            if ($alt) { $id = $alt }
+        }
+        [pscustomobject]@{
+            first = $letters[0]
+            label = (($letters | ForEach-Object { "$($_):" }) -join ' ') + '  ' + (@($names | Where-Object { $_ }) -join '·')
+            id    = $id
+        }
+    }
+    @($rows | Sort-Object first | ForEach-Object { [ordered]@{ label = $_.label.Trim(); id = $_.id } })
+}
+function Update-Disks {
+    $disks = @(Get-PanelDisks)
+    [AgentPanelService.Service]::SetDisks((ConvertTo-Json -InputObject $disks -Compress -Depth 3))
+    $disks
+}
+
+# ------------------------------------------------------------------ run
+$disks = Update-Disks
+Write-PanelLog $Log ('disks: ' + (($disks | ForEach-Object { "$($_.label)=$($_.id)" }) -join ', '))
+[AgentPanelService.Service]::Start($Port)
+while ($true) {
+    Start-Sleep -Seconds 300
+    try { $null = Update-Disks } catch { Write-PanelLog $Log "disk lookup failed: $($_.Exception.Message)" }
+}

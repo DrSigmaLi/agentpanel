@@ -1,0 +1,962 @@
+// Agent Panel renderer: draws the 1920x480 panel with SkiaSharp into a borderless WinForms window on the
+// bar screen, from the data service's /api/state. Compiled at start by agentpanel_display.ps1 (Add-Type),
+// no SDK needed.
+//
+// The layout is data: the "columns" of the configuration file, drawn left to right. Three column types:
+//   rings          262 px: a title, up to four ring gauges in a 2x2 grid, up to two bar rows below
+//   device         368 px: a CPU or GPU card: load ring with temperature, power, three bar rows,
+//                  a temperature history graph, and either up to three small fans or a graphics-card fan
+//   clock_storage  298 px: the date and time, and one row per disk the service reports
+// A value is named by a source string: "lhm:<LibreHardwareMonitor sensor id>" or "ext:<index>" (an
+// external value from the registry).
+//
+// Drawing: one 1920x480 Bgra8888 frame buffer shared by a SKBitmap and a System.Drawing.Bitmap (zero
+// copy). The static layer (background, ribbons, frosted cards) is built once. Everything but the fans is
+// redrawn 10 times a second; the fan regions alone 30 times a second, and only those rectangles are
+// repainted on the window.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Threading;
+using System.Windows.Forms;
+using SkiaSharp;
+
+namespace AgentPanel
+{
+    public sealed class State
+    {
+        public Dictionary<string, double> Lhm = new Dictionary<string, double>();
+        public Dictionary<string, double> Ext = new Dictionary<string, double>();
+        public List<(string label, string id)> Disks = new List<(string, string)>();
+        public bool Elevated = true;
+
+        public static State Parse(JsonElement r)
+        {
+            var s = new State();
+            if (r.TryGetProperty("lhm", out var l) && l.ValueKind == JsonValueKind.Object)
+                foreach (var p in l.EnumerateObject()) if (p.Value.ValueKind == JsonValueKind.Number) s.Lhm[p.Name] = p.Value.GetDouble();
+            if (r.TryGetProperty("ext", out var v) && v.ValueKind == JsonValueKind.Object)
+                foreach (var p in v.EnumerateObject()) if (p.Value.ValueKind == JsonValueKind.Number) s.Ext[p.Name] = p.Value.GetDouble();
+            if (r.TryGetProperty("disks", out var d) && d.ValueKind == JsonValueKind.Array)
+                foreach (var e in d.EnumerateArray())
+                    s.Disks.Add((e.GetProperty("label").GetString() ?? "", e.GetProperty("id").GetString() ?? ""));
+            if (r.TryGetProperty("elevated", out var el) && (el.ValueKind == JsonValueKind.True || el.ValueKind == JsonValueKind.False))
+                s.Elevated = el.GetBoolean();
+            return s;
+        }
+
+        // The value a source string names, or null.
+        public double? Get(string src)
+        {
+            if (string.IsNullOrEmpty(src)) return null;
+            if (src.StartsWith("lhm:", StringComparison.Ordinal)) return Lhm.TryGetValue(src.Substring(4), out var a) ? a : (double?)null;
+            if (src.StartsWith("ext:", StringComparison.Ordinal)) return Ext.TryGetValue(src.Substring(4), out var b) ? b : (double?)null;
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------------- layout
+    public sealed class Cell
+    {
+        public string Label = "", Value, Ring, InnerRing, Unit = "", Inner = "", Style = "";
+        public string SubText = "", SubSource, SubUnit = "", SubMissing = "";
+        public int Decimals, SubDecimals;
+        public double Min, Max = 100;
+        public bool SubFaint;
+        public SKColor? LabelColor;
+    }
+    public sealed class BarRow { public string Label = "", Used, Read, Write; }
+    public sealed class Row { public string Label = "", Source, Unit = ""; public int Decimals; public double Min, Max = 100, Divide = 1; }
+    public sealed class Fan { public string Label = "", Source; }
+
+    public sealed class Column
+    {
+        public string Type, Title = "", Offline, Load, Temperature, Power, History, CardFan;
+        public int X, Width;
+        public Cell[] Cells = new Cell[4];
+        public List<BarRow> Bars = new List<BarRow>();
+        public List<Row> Rows = new List<Row>();
+        public List<Fan> Fans = new List<Fan>();
+    }
+
+    public sealed class Layout
+    {
+        public readonly List<Column> Columns = new List<Column>();
+        static readonly Dictionary<string, int> Widths = new Dictionary<string, int> { ["rings"] = 262, ["device"] = 368, ["clock_storage"] = 298 };
+
+        static string S(JsonElement e, string n, string d = null) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : d;
+        static double D(JsonElement e, string n, double d) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : d;
+        static bool B(JsonElement e, string n) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.True;
+        static IEnumerable<JsonElement> A(JsonElement e, string n) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray() : Enumerable.Empty<JsonElement>();
+        static SKColor? Color(string s) => string.IsNullOrEmpty(s) ? (SKColor?)null : SKColor.Parse(s);
+
+        public static Layout Load(string path)
+        {
+            var opts = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            using var doc = JsonDocument.Parse(File.ReadAllText(path), opts);
+            var layout = new Layout();
+            int n = 0;
+            foreach (var c in A(doc.RootElement, "columns"))
+            {
+                n++;
+                var col = new Column { Type = S(c, "type", ""), Title = S(c, "title", "") };
+                if (!Widths.TryGetValue(col.Type, out col.Width))
+                    throw new InvalidDataException($"column {n}: unknown type '{col.Type}' (rings, device, clock_storage)");
+                col.X = (int)D(c, "x", -1);
+                if (col.Type == "rings")
+                {
+                    col.Offline = S(c, "offline");
+                    int i = 0;
+                    foreach (var e in A(c, "cells"))
+                    {
+                        if (i >= 4) break;
+                        col.Cells[i++] = e.ValueKind == JsonValueKind.Object ? ParseCell(e) : null;
+                    }
+                    foreach (var e in A(c, "bars").Take(2))
+                        col.Bars.Add(new BarRow { Label = S(e, "label", ""), Used = S(e, "used"), Read = S(e, "read"), Write = S(e, "write") });
+                }
+                else if (col.Type == "device")
+                {
+                    col.Load = S(c, "load"); col.Temperature = S(c, "temperature"); col.Power = S(c, "power");
+                    col.History = S(c, "history", col.Temperature);
+                    col.CardFan = S(c, "card_fan");
+                    foreach (var e in A(c, "rows").Take(3))
+                        col.Rows.Add(new Row { Label = S(e, "label", ""), Source = S(e, "source"), Unit = S(e, "unit", ""),
+                            Decimals = (int)D(e, "decimals", 0), Min = D(e, "min", 0), Max = D(e, "max", 100), Divide = D(e, "divide", 1) });
+                    if (col.CardFan == null)
+                        foreach (var e in A(c, "fans").Take(3)) col.Fans.Add(new Fan { Label = S(e, "label", ""), Source = S(e, "source") });
+                }
+                layout.Columns.Add(col);
+            }
+            if (layout.Columns.Count == 0) throw new InvalidDataException("the configuration has no columns");
+            // Columns without an "x": with none given, spread evenly between 16 px margins; otherwise each
+            // placed 14 px after the one before.
+            var cols = layout.Columns;
+            if (cols.All(c => c.X < 0))
+            {
+                double gap = cols.Count > 1 ? (double)(Panel.W - 32 - cols.Sum(c => c.Width)) / (cols.Count - 1) : 0;
+                double x = 16;
+                foreach (var col in cols) { col.X = (int)Math.Round(x); x += col.Width + gap; }
+            }
+            else
+                for (int i = 0; i < cols.Count; i++)
+                    if (cols[i].X < 0) cols[i].X = i == 0 ? 16 : cols[i - 1].X + cols[i - 1].Width + 14;
+            return layout;
+        }
+
+        static Cell ParseCell(JsonElement e)
+        {
+            var cell = new Cell
+            {
+                Label = S(e, "label", ""), Value = S(e, "value"), Unit = S(e, "unit", ""), Inner = S(e, "inner", ""),
+                Style = S(e, "style", ""), InnerRing = S(e, "inner_ring"), Decimals = (int)D(e, "decimals", 0),
+                Min = D(e, "min", 0), Max = D(e, "max", 100), SubFaint = B(e, "sub_faint"), LabelColor = Color(S(e, "label_color")),
+            };
+            cell.Ring = S(e, "ring", cell.Value);
+            if (e.TryGetProperty("sub", out var sub))
+            {
+                if (sub.ValueKind == JsonValueKind.String) cell.SubText = sub.GetString();
+                else if (sub.ValueKind == JsonValueKind.Object)
+                {
+                    cell.SubSource = S(sub, "source"); cell.SubUnit = S(sub, "unit", "");
+                    cell.SubDecimals = (int)D(sub, "decimals", 0); cell.SubMissing = S(sub, "missing", "");
+                }
+            }
+            return cell;
+        }
+
+        // Every source a device column graphs.
+        public IEnumerable<string> HistorySources => Columns.Where(c => c.Type == "device" && c.History != null).Select(c => c.History).Distinct();
+    }
+
+    // ---------------------------------------------------------------------- data
+    // Polls the data service once a second on a background thread, or holds a fixed state read from a file.
+    public sealed class Feed
+    {
+        readonly string url;
+        // No proxy: the service is on 127.0.0.1, and the system proxy's auto-detection can stall a first request.
+        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(2) };
+        public volatile State Current;
+        public DateTime LastOk = DateTime.MinValue;
+        public bool Fixed;
+        public readonly Dictionary<string, List<double>> History = new Dictionary<string, List<double>>();
+        public readonly object Lock = new object();
+        const int HistMax = 200;
+
+        public Feed(string baseUrl, IEnumerable<string> historySources)
+        {
+            url = baseUrl.TrimEnd('/') + "/api/state";
+            foreach (var s in historySources) History[s] = new List<double>();
+        }
+
+        public bool PollOnce()
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(http.GetStringAsync(url).GetAwaiter().GetResult());
+                var s = State.Parse(doc.RootElement);
+                lock (Lock)
+                {
+                    Current = s;
+                    LastOk = DateTime.UtcNow;
+                    foreach (var kv in History)
+                    {
+                        var v = s.Get(kv.Key);
+                        if (v == null) continue;
+                        kv.Value.Add(v.Value); if (kv.Value.Count > HistMax) kv.Value.RemoveAt(0);
+                    }
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // A state file is /api/state's JSON, plus an optional "history": { source: [values] }.
+        public void LoadFile(string path)
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var r = doc.RootElement;
+            lock (Lock)
+            {
+                Current = State.Parse(r);
+                LastOk = DateTime.UtcNow; Fixed = true;
+                if (r.TryGetProperty("history", out var h) && h.ValueKind == JsonValueKind.Object)
+                    foreach (var p in h.EnumerateObject())
+                        if (History.TryGetValue(p.Name, out var list))
+                            foreach (var x in p.Value.EnumerateArray()) if (x.ValueKind == JsonValueKind.Number) list.Add(x.GetDouble());
+            }
+        }
+
+        public void Start()
+        {
+            var t = new Thread(() => { while (true) { PollOnce(); Thread.Sleep(1000); } }) { IsBackground = true, Name = "feed" };
+            t.Start();
+        }
+    }
+
+    // ---------------------------------------------------------------------- drawing
+    public sealed class Panel
+    {
+        public const int W = 1920, H = 480;
+        const string Family = "Segoe UI Variable Display";
+        static readonly SKColor White = SKColor.Parse("#FFFFFF"), Dim = SKColor.Parse("#B9BDD0"),
+            Faint = SKColor.Parse("#8C90A6"), Light = SKColor.Parse("#D6D9E6");
+        static readonly SKColor[] Grad = { SKColor.Parse("#3D7BFF"), SKColor.Parse("#FF9F43"), SKColor.Parse("#FF4FA3") };
+        static readonly SKColor[] Quota = { SKColor.Parse("#FF4D4D"), SKColor.Parse("#FFC53D"), SKColor.Parse("#4ADE80") };
+        static readonly SKColor[] Read = { SKColor.Parse("#2F6BFF"), SKColor.Parse("#4F8DFF"), SKColor.Parse("#8FC1FF") };
+        static readonly SKColor[] Write = { SKColor.Parse("#FF9F43"), SKColor.Parse("#FF7A6B"), SKColor.Parse("#FF4FA3") };
+        static readonly SKColor Track = new SKColor(255, 255, 255, 36);
+        static readonly double[] TempBands = { 40, 47, 54, 61, 68, 75, 82, 89 };
+        static readonly SKColor[] TempColors = { SKColor.Parse("#4F7DFF"), SKColor.Parse("#4FA8FF"), SKColor.Parse("#4FD2F2"),
+            SKColor.Parse("#6FE0B0"), SKColor.Parse("#B8E05A"), SKColor.Parse("#FFD23D"), SKColor.Parse("#FFA03D"),
+            SKColor.Parse("#FF6A3D"), SKColor.Parse("#FF3B3B") };
+        const double FanDegPerRpmS = 0.25;
+        // Text is placed by the top of its box: the baseline sits 0.7758 em below that top for this font,
+        // then 0.25 em further down (bold 0.33 em), matched against a browser rendering of the same layout.
+        const float TopToBaseline = 0.7758f;
+
+        readonly Layout layout;
+        readonly Feed feed;
+        State st = new State();
+        SKCanvas c;
+        SKImage background;
+        readonly Dictionary<string, double> shown = new Dictionary<string, double>();
+        readonly Dictionary<string, double> fanAngle = new Dictionary<string, double>();
+        readonly Dictionary<int, SKTypeface> faces = new Dictionary<int, SKTypeface>();
+        readonly Dictionary<(int, float), SKFont> fonts = new Dictionary<(int, float), SKFont>();
+        double dt, fanDt;
+        Dictionary<string, List<double>> hist = new Dictionary<string, List<double>>();
+        static readonly CultureInfo EnGb = CultureInfo.GetCultureInfo("en-GB");
+
+        // Regions the fan layer repaints: each device column's small fans or graphics card.
+        public readonly SKRectI[] FanRects;
+
+        public Panel(Layout layout, Feed feed)
+        {
+            this.layout = layout; this.feed = feed;
+            FanRects = layout.Columns.Where(c => c.Type == "device" && (c.CardFan != null || c.Fans.Count > 0))
+                .Select(c => c.CardFan != null ? new SKRectI(c.X + 180, 258, c.X + 354, 310) : new SKRectI(c.X + 190, 258, c.X + 346, 306))
+                .ToArray();
+        }
+
+        double? V(string src) => st.Get(src);
+        static double Clamp01(double t) => Math.Max(0, Math.Min(1, t));
+        static double Frac(double? v, double min, double max) => v == null || max <= min ? 0 : Clamp01((v.Value - min) / (max - min));
+        static string Fmt(double? v, int prec) => v == null ? "–" : F(v.Value, prec);
+        // Rounded first and +0.0 added, so a value that rounds to zero prints "0", never "-0".
+        static string F(double v, int prec) => (Math.Round(v, prec) + 0.0).ToString("F" + prec, CultureInfo.InvariantCulture);
+
+        double Ease(string key, double target)
+        {
+            double cur = shown.TryGetValue(key, out var v) ? v : target;
+            double next = cur + (target - cur) * Math.Min(1, dt * 6);
+            shown[key] = next;
+            return next;
+        }
+
+        SKFont Font(int weight, float size)
+        {
+            if (fonts.TryGetValue((weight, size), out var f)) return f;
+            if (!faces.TryGetValue(weight, out var tf))
+            {
+                tf = SKTypeface.FromFamilyName(Family, (SKFontStyleWeight)weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+                faces[weight] = tf;
+            }
+            f = new SKFont(tf, size) { Edging = SKFontEdging.Antialias, Subpixel = true, Hinting = SKFontHinting.None };
+            fonts[(weight, size)] = f;
+            return f;
+        }
+
+        readonly SKPaint fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
+        readonly SKPaint stroke = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke };
+
+        // Text whose box top is at y.
+        void Text(string s, float x, float y, float size, SKColor color, int weight = 400, string align = "left")
+        {
+            var font = Font(weight, size);
+            float w = font.MeasureText(s);
+            if (align == "center") x -= w / 2; else if (align == "right") x -= w;
+            fill.Shader = null; fill.Color = color;
+            c.DrawText(s, x, y + size * (TopToBaseline + (weight >= 700 ? 0.33f : 0.25f)), font, fill);
+        }
+
+        static SKColor TempColor(double? v)
+        {
+            if (v == null) return Faint;
+            int k = 0; while (k < TempBands.Length && v.Value >= TempBands[k]) k++;
+            return TempColors[k];
+        }
+
+        // A 300-degree ring starting at the lower left: track, then the filled arc with a sweep gradient.
+        const float Start = 120f, Sweep = 300f;
+        void Ring(float x, float y, float size, float sw, double f, SKColor[] palette = null, SKColor? solid = null, bool track = true)
+        {
+            palette ??= Grad;
+            float pad = sw / 2 + 1, r = (size - 2 * pad) / 2, cx = x + size / 2, cy = y + size / 2;
+            var rect = new SKRect(cx - r, cy - r, cx + r, cy + r);
+            stroke.StrokeWidth = sw; stroke.StrokeCap = SKStrokeCap.Round; stroke.Shader = null;
+            if (track)
+            {
+                stroke.Color = Track;
+                using var tp = new SKPath(); tp.AddArc(rect, Start, Sweep); c.DrawPath(tp, stroke);
+            }
+            if (f <= 0.001) return;
+            if (solid.HasValue) { stroke.Color = solid.Value; }
+            else
+            {
+                float e = 300f / 360f;
+                stroke.Color = SKColors.White;
+                stroke.Shader = SKShader.CreateSweepGradient(new SKPoint(cx, cy),
+                    new[] { palette[0], palette[1], palette[2], palette[2], palette[0], palette[0] },
+                    new[] { 0f, e / 2, e, e + 0.02f, 0.98f, 1f }, SKMatrix.CreateRotationDegrees(Start, cx, cy));
+            }
+            using var p = new SKPath(); p.AddArc(rect, Start, (float)(Sweep * f)); c.DrawPath(p, stroke);
+            stroke.Shader?.Dispose(); stroke.Shader = null;
+        }
+
+        void Bar(float x, float y, float w, float h, double f, SKColor[] palette = null)
+        {
+            palette ??= Grad;
+            fill.Shader = null; fill.Color = Track;
+            c.DrawRoundRect(new SKRect(x, y, x + w - 1, y + h - 1), (h - 1) / 2, (h - 1) / 2, fill);
+            if (f <= 0.001) return;
+            fill.Color = SKColors.White;
+            fill.Shader = SKShader.CreateLinearGradient(new SKPoint(x, 0), new SKPoint(x + w + 1, 0), palette, new[] { 0f, 0.5f, 1f }, SKShaderTileMode.Clamp);
+            float fw = (float)Math.Max(h, f * (w - 1));
+            c.DrawRoundRect(new SKRect(x, y, x + fw, y + h - 1), (h - 1) / 2, (h - 1) / 2, fill);
+            fill.Shader.Dispose(); fill.Shader = null;
+        }
+
+        // ------------------------------------------------------------------ fans
+        void Fan(float cx, float cy, float r, double angle, double alpha, string part)
+        {
+            float rh = r * 0.30f, ro = r * 0.86f;
+            if (part == "under")
+            {
+                stroke.Shader = null; stroke.Color = new SKColor(255, 255, 255, 90); stroke.StrokeWidth = r * 0.08f;
+                c.DrawCircle(cx, cy, r, stroke);
+                return;
+            }
+            if (part == "over")
+            {
+                fill.Shader = null; fill.Color = SKColor.Parse("#232633"); c.DrawCircle(cx, cy, rh, fill);
+                stroke.Shader = null; stroke.Color = SKColor.Parse("#6FA8FF"); stroke.StrokeWidth = r * 0.06f;
+                c.DrawCircle(cx, cy, rh * 0.6f, stroke);
+                return;
+            }
+            fill.Shader = null; fill.Color = new SKColor(156, 195, 255, (byte)(235 * alpha));
+            for (int k = 0; k < 7; k++)
+            {
+                double t = (angle + k * 360.0 / 7) * Math.PI / 180;
+                SKPoint P(double rad, double deg) => new SKPoint((float)(cx + rad * Math.Cos(t + deg * Math.PI / 180)), (float)(cy + rad * Math.Sin(t + deg * Math.PI / 180)));
+                using var p = new SKPath();
+                p.MoveTo(P(rh, -14));
+                p.CubicTo(P(r * 0.55, -4), P(r * 0.78, 8), P(ro, 30));
+                p.CubicTo(P(r * 0.70, 30), P(r * 0.48, 22), P(rh, 18));
+                p.Close();
+                c.DrawPath(p, fill);
+            }
+        }
+        (double a, double blur) Spin(string key, double? rpm)
+        {
+            double speed = (rpm == null || rpm < 50) ? 0 : rpm.Value * FanDegPerRpmS;
+            double a = ((fanAngle.TryGetValue(key, out var v) ? v : 0) + speed * fanDt) % 360;
+            fanAngle[key] = a;
+            return (a, speed / 25);
+        }
+        void FanParts(Action<double, double, string> draw, string key, double? rpm)
+        {
+            var (a, blur) = Spin(key, rpm);
+            draw(a, 1, "under");
+            if (blur <= 0) draw(a, 1, "blades");
+            else for (int s = 0; s < 4; s++) draw(a + s * blur / 4, 0.4, "blades");
+            draw(a, 1, "over");
+        }
+        void SingleFan(string key, float x, float y, float size, double? rpm)
+        {
+            float r = size / 2 - 3;
+            FanParts((a, al, part) => Fan(x + size / 2, y + size / 2, r, a, al, part), key, rpm);
+        }
+        void GraphicsCard(string key, float x, float y, float w, float h, double? rpm)
+        {
+            float r = (h - 20) / 2;
+            var body = new SKRect(x + 2, y + 6, x + w - 2, y + h - 6);
+            fill.Color = SKColors.White;
+            fill.Shader = SKShader.CreateLinearGradient(new SKPoint(0, y + 6), new SKPoint(0, y + h - 6),
+                new[] { SKColor.Parse("#303444"), SKColor.Parse("#1A1C26") }, null, SKShaderTileMode.Clamp);
+            c.DrawRoundRect(body, 12, 12, fill); fill.Shader.Dispose(); fill.Shader = null;
+            stroke.Shader = null; stroke.Color = SKColor.Parse("#444A62"); stroke.StrokeWidth = 2;
+            c.DrawRoundRect(body, 12, 12, stroke);
+            fill.Shader = SKShader.CreateLinearGradient(new SKPoint(x + 16, 0), new SKPoint(x + w - 16, 0),
+                new[] { Grad[0], Grad[2] }, null, SKShaderTileMode.Clamp);
+            c.DrawRect(new SKRect(x + 16, y + 9, x + w - 16, y + 12), fill); fill.Shader.Dispose(); fill.Shader = null;
+            FanParts((a, al, part) => { foreach (var fx in new[] { 0.18f, 0.50f, 0.82f }) Fan(x + w * fx, y + h / 2 + 2, r, a, al, part); }, key, rpm);
+        }
+
+        // ------------------------------------------------------------------ cells
+        // Number and unit centred as one block on (cx, cy). A one-digit percentage gets a % as large as
+        // the digit; otherwise the unit is smaller and sits on the same baseline.
+        void RingNumber(float cx, float cy, string num, string unit = "", float size = 26, float unitSize = 15, SKColor? color = null, string inner = "")
+        {
+            if (unit == "%" && num.Length == 1) unitSize = size;
+            var fNum = Font(700, size); var fUnit = Font(700, unitSize); var fInner = Font(400, 13);
+            float wNum = fNum.MeasureText(num);
+            fNum.MeasureText("0", out SKRect zero);
+            float capNum = -zero.Top;
+            float wUnit = unit.Length > 0 ? fUnit.MeasureText(unit) : 0;
+            float gap = unit.Length > 0 && unitSize < size ? 1 : 0;
+            float block = capNum, innerAsc = 0, innerGap = 0;
+            if (inner.Length > 0)
+            {
+                fInner.MeasureText(inner, out SKRect ib);
+                innerAsc = -ib.Top; innerGap = 7;
+                block += innerGap + innerAsc + ib.Bottom;
+            }
+            float left = cx - (wNum + gap + wUnit) / 2;
+            float b = cy - block / 2 + capNum;
+            fill.Shader = null; fill.Color = color ?? White;
+            c.DrawText(num, left, b, fNum, fill);
+            if (unit.Length > 0) c.DrawText(unit, left + wNum + gap, b, fUnit, fill);
+            if (inner.Length > 0)
+            {
+                fill.Color = Faint;
+                c.DrawText(inner, cx - fInner.MeasureText(inner) / 2, b + innerGap + innerAsc, fInner, fill);
+            }
+        }
+
+        void DrawCell(string key, Cell cell, float x, float y)
+        {
+            float cx = x + 50;
+            var v = V(cell.Value);
+            Ring(x, y, 100, 10, Ease(key + "r", Frac(V(cell.Ring), cell.Min, cell.Max)), cell.Style == "quota" ? Quota : null);
+            if (cell.InnerRing != null)
+                Ring(x + 14, y + 14, 72, 5, Ease(key + "i", Frac(V(cell.InnerRing), 0, 100)), solid: new SKColor(235, 238, 255, 230), track: false);
+            RingNumber(cx, y + 50, Fmt(v, cell.Decimals), v == null ? "" : cell.Unit, inner: cell.Inner);
+            Text(cell.Label, cx, y + 104, 17, cell.LabelColor ?? White, 600, "center");
+            string sub = cell.SubText;
+            if (cell.SubSource != null) { var s = V(cell.SubSource); sub = s == null ? cell.SubMissing : F(s.Value, cell.SubDecimals) + cell.SubUnit; }
+            if (sub.Length > 0) Text(sub, cx, y + 129, 15, cell.SubFaint ? Faint : Dim, 400, "center");
+        }
+
+        void Graph(int gx, int gy, int gw, int gh, List<double> data)
+        {
+            if (data == null || data.Count < 2) return;
+            double lo = data.Min(), hi = data.Max();
+            if (hi - lo < 1) { lo -= 0.5; hi += 0.5; }
+            Text(F(hi, 0), gx + 8, gy + 4, 16, Dim);
+            Text(F(lo, 0), gx + 8, gy + gh - 25, 16, Dim);
+            float x1 = gx + gw - 14, x0 = gx + 44, y0 = gy + 4, h = gh - 8;
+            int n = Math.Min(data.Count, (int)Math.Floor((x1 - x0) / 2) + 1);
+            using var p = new SKPath();
+            for (int k = 0; k < n; k++)
+            {
+                double v = data[data.Count - 1 - k];
+                float px = x1 - 2 * k, py = (float)(y0 + h - (v - lo) / (hi - lo) * h);
+                if (k == 0) p.MoveTo(px, py); else p.LineTo(px, py);
+            }
+            stroke.Shader = null; stroke.Color = SKColor.Parse("#5B8CFF"); stroke.StrokeWidth = 2;
+            stroke.StrokeCap = SKStrokeCap.Round; stroke.StrokeJoin = SKStrokeJoin.Round;
+            c.DrawPath(p, stroke);
+        }
+
+        // ------------------------------------------------------------------ columns
+        void DrawRings(int n, Column col)
+        {
+            int x = col.X;
+            Text(col.Title, x + 20, 24, 24, White, 500);
+            if (col.Offline != null && V(col.Offline) == 0) Text("offline", x + 242, 30, 15, SKColor.Parse("#FF6A3D"), 400, "right");
+            var at = new[] { (x + 20, 86), (x + 142, 86), (x + 20, 262), (x + 142, 262) };
+            for (int i = 0; i < 4; i++)
+                if (col.Cells[i] != null) DrawCell("c" + n + "." + i, col.Cells[i], at[i].Item1, at[i].Item2);
+            float y = 404;
+            int b = 0;
+            foreach (var row in col.Bars)
+            {
+                string key = "c" + n + ".b" + b++;
+                Text(row.Label, x + 20, y, 15, Light, 600);
+                Bar(x + 48, y + 4, 148, 8, Ease(key + "u", Frac(V(row.Used), 0, 100)));
+                Bar(x + 48, y + 15, 72, 5, Ease(key + "r", Frac(V(row.Read), 0, 100)), Read);
+                Bar(x + 124, y + 15, 72, 5, Ease(key + "w", Frac(V(row.Write), 0, 100)), Write);
+                var u = V(row.Used);
+                Text(u == null ? "–" : F(u.Value, 0) + "%", x + 242, y - 1, 16, White, 400, "right");
+                y += 30;
+            }
+        }
+
+        void DrawDevice(int n, Column col)
+        {
+            int x0 = col.X;
+            string key = "c" + n + ".";
+            float barX = x0 + 184, barW = 166;
+            Text(col.Title, x0 + 20, 24, 24, White, 500);
+            Ring(x0 + 16, 84, 150, 13, Ease(key + "load", Frac(V(col.Load), 0, 100)));
+            var t = V(col.Temperature);
+            RingNumber(x0 + 16 + 75, 84 + 75, Fmt(t, 0), t == null ? "" : "°C", 38, 38, TempColor(t));
+            var p = V(col.Power);
+            Text(p == null ? "–" : F(p.Value, 1) + " W", x0 + 16 + 75, 248, 28, White, 400, "center");
+            float y = 92;
+            int i = 0;
+            foreach (var r in col.Rows)
+            {
+                var v = V(r.Source);
+                Text(r.Label, barX, y, 16, Dim);
+                Text(v == null ? "–" : F(v.Value / r.Divide, r.Decimals) + r.Unit, barX + barW, y - 2, 18, White, 400, "right");
+                Bar(barX, y + 27, barW, 10, Ease(key + "row" + i++, Frac(v, r.Min, r.Max)));
+                y += 60;
+            }
+            Graph(x0 + 20, 350, 328, 96, col.History != null && hist.TryGetValue(col.History, out var data) ? data : null);
+            if (col.CardFan != null)
+            {
+                var rpm = V(col.CardFan);
+                Text("Fans", x0 + 184, 310, 16, Dim);
+                Text(rpm == null ? "–" : F(rpm.Value, 0) + " RPM", x0 + 350, 308, 18, White, 400, "right");
+            }
+            for (int k = 0; k < col.Fans.Count; k++)
+            {
+                float cx = x0 + 184 + 28 + 55 * k;
+                Text(Fmt(V(col.Fans[k].Source), 0), cx, 305, 14, White, 700, "center");
+                Text(col.Fans[k].Label, cx, 324, 11, Faint, 400, "center");
+            }
+        }
+
+        void DrawClockStorage(Column col)
+        {
+            int xr = col.X;
+            var d = DateTime.Now;
+            Text(d.ToString("dddd", EnGb), xr + 22, 17, 20, Light);
+            Text(d.ToString("d MMM yyyy", EnGb), xr + 22, 43, 20, Light);
+            Text(d.ToString("HH:mm", EnGb), xr + 276, 15, 44, White, 400, "right");
+            var disks = st.Disks;
+            int y, step;
+            if (disks.Count <= 4) { Text("Storage", xr + 22, 102, 26, White, 500); y = 150; step = 78; }
+            else if (disks.Count == 5) { y = 112; step = 70; }
+            else { y = 108; step = 352 / disks.Count; }
+            foreach (var (label, id) in disks)
+            {
+                double? used = st.Get("lhm:" + id + "/load/0"), temp = st.Get("lhm:" + id + "/temperature/0");
+                Text(label, xr + 22, y, 17, Dim);
+                if (temp != null) Text(F(temp.Value, 0) + "°C", xr + 206, y + 1, 16, Dim, 400, "right");
+                Text(used == null ? "–" : F(used.Value, 0) + "%", xr + 276, y - 1, 20, White, 400, "right");
+                Bar(xr + 22, y + 30, 254, 10, Ease(id + "u", Frac(used, 0, 100)));
+                Bar(xr + 22, y + 43, 125, 10, Ease(id + "r", Frac(st.Get("lhm:" + id + "/load/51"), 0, 100)), Read);
+                Bar(xr + 151, y + 43, 125, 10, Ease(id + "w", Frac(st.Get("lhm:" + id + "/load/52"), 0, 100)), Write);
+                y += step;
+            }
+        }
+
+        // A red dot and a word in the top right corner when the data is stale or the service is not elevated.
+        void DrawHealth()
+        {
+            bool stale = !feed.Fixed && (DateTime.UtcNow - feed.LastOk).TotalSeconds > 5;
+            string msg = stale ? "no data" : (!st.Elevated ? "not elevated" : "");
+            if (msg.Length == 0) return;
+            var side = layout.Columns.LastOrDefault(c => c.Type == "clock_storage");
+            float right = side != null ? side.X + 290 : W - 30;
+            fill.Shader = null; fill.Color = SKColor.Parse("#FF3B3B");
+            c.DrawCircle(right, 26, 4, fill);
+            Text(msg, right - 8, 66, 12, SKColor.Parse("#FF6A6A"), 400, "right");
+        }
+
+        // ------------------------------------------------------------------ static layer
+        // Background gradients, blurred ribbons, frosted cards and graph boxes, drawn once.
+        IEnumerable<SKRect> Cards()
+        {
+            foreach (var col in layout.Columns)
+            {
+                if (col.Type == "clock_storage")
+                {
+                    yield return new SKRect(col.X, 16, col.X + col.Width, 16 + 64);
+                    yield return new SKRect(col.X, 94, col.X + col.Width, 94 + 370);
+                }
+                else yield return new SKRect(col.X, 16, col.X + col.Width, 16 + 448);
+            }
+        }
+
+        public SKImage BuildBackground()
+        {
+            var info = new SKImageInfo(W, H, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var surf = SKSurface.Create(info);
+            var k = surf.Canvas;
+            k.Clear(SKColor.Parse("#120f1c"));
+            // Radial glows, top layer first in this list: drawn from the last.
+            var glows = new (double rx, double ry, double px, double py, SKColor col)[] {
+                (620, 340, 0.10, 1.08, new SKColor(255, 128, 64, 204)),
+                (900, 420, 0.44, -0.14, new SKColor(124, 64, 255, 217)),
+                (700, 420, 0.86, 1.00, new SKColor(18, 176, 186, 191)),
+                (560, 300, 0.64, 0.55, new SKColor(255, 72, 160, 115)),
+                (520, 280, 0.99, -0.04, new SKColor(80, 120, 255, 166)),
+                (480, 260, 0.28, 0.60, new SKColor(60, 100, 255, 89)),
+            };
+            for (int i = glows.Length - 1; i >= 0; i--)
+            {
+                var g = glows[i];
+                using var p = new SKPaint { IsAntialias = true };
+                p.Shader = SKShader.CreateRadialGradient(new SKPoint(0, 0), 1f, new[] { g.col, g.col.WithAlpha(0) },
+                    new[] { 0f, i == 1 ? 0.72f : 0.70f }, SKShaderTileMode.Clamp,
+                    SKMatrix.CreateScaleTranslation((float)g.rx, (float)g.ry, (float)(g.px * W), (float)(g.py * H)));
+                k.DrawRect(new SKRect(0, 0, W, H), p);
+            }
+            // Ribbons, blurred 2 px
+            using (var layer = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(2, 2) })
+            {
+                k.SaveLayer(layer);
+                Ribbon(k, "M-40 360 C 380 200 760 470 1180 300 C 1600 130 1720 120 1980 240", 80, 0.95f, true, true);
+                Ribbon(k, "M-40 400 C 420 260 820 500 1240 340 C 1660 180 1760 170 1980 290", 16, 0.9f, true, false);
+                Ribbon(k, "M600 -20 C 900 160 1300 40 1980 380", 100, 0.85f, false, false);
+                k.Restore();
+            }
+            var cards = Cards().ToList();
+            // Card shadows (0 8px 28px rgba(0,0,0,.35)), painted outside each card only
+            foreach (var rect in cards)
+            {
+                var rr = new SKRoundRect(rect, 16);
+                k.Save();
+                k.ClipRoundRect(rr, SKClipOperation.Difference, true);
+                using var sp = new SKPaint { IsAntialias = true, Color = new SKColor(0, 0, 0, 89), MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 14) };
+                var sr = rr.Rect; sr.Offset(0, 8);
+                k.DrawRoundRect(new SKRoundRect(sr, 16), sp);
+                k.Restore();
+            }
+            // Frosted cards: backdrop blur 26 px and saturation 1.3, then the card's own fill, inset highlight, border
+            float s = 1.3f;
+            var sat = new float[] {
+                0.213f + 0.787f * s, 0.715f - 0.715f * s, 0.072f - 0.072f * s, 0, 0,
+                0.213f - 0.213f * s, 0.715f + 0.285f * s, 0.072f - 0.072f * s, 0, 0,
+                0.213f - 0.213f * s, 0.715f - 0.715f * s, 0.072f + 0.928f * s, 0, 0,
+                0, 0, 0, 1, 0 };
+            foreach (var rect in cards)
+            {
+                var rr = new SKRoundRect(rect, 16);
+                using var backdrop = surf.Snapshot();
+                k.Save();
+                k.ClipRoundRect(rr, SKClipOperation.Intersect, true);
+                using (var bp = new SKPaint { ImageFilter = SKImageFilter.CreateColorFilter(SKColorFilter.CreateColorMatrix(sat),
+                           SKImageFilter.CreateBlur(26, 26, SKShaderTileMode.Clamp)) })
+                    k.DrawImage(backdrop, 0, 0, bp);
+                using (var cf = new SKPaint { IsAntialias = true, Color = new SKColor(14, 12, 24, 107) }) k.DrawRect(rect, cf);
+                using (var hl = new SKPaint { IsAntialias = true, Color = new SKColor(255, 255, 255, 15) })
+                using (var crescent = new SKPath())
+                {
+                    crescent.AddRoundRect(rr);
+                    var lower = new SKRect(rect.Left, rect.Top + 1, rect.Right, rect.Bottom + 1);
+                    using var low = new SKPath(); low.AddRoundRect(new SKRoundRect(lower, 16));
+                    using var diff = crescent.Op(low, SKPathOp.Difference);
+                    if (diff != null) k.DrawPath(diff, hl);
+                }
+                k.Restore();
+                using var border = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1, Color = new SKColor(255, 255, 255, 31) };
+                var inner = rect; inner.Inflate(-0.5f, -0.5f);
+                k.DrawRoundRect(new SKRoundRect(inner, 15.5f), border);
+            }
+            foreach (var col in layout.Columns.Where(c => c.Type == "device"))
+            {
+                var rect = new SKRect(col.X + 20, 350, col.X + 20 + 328, 350 + 96);
+                using var gp = new SKPaint { IsAntialias = true, Color = new SKColor(0, 0, 0, 71) };
+                k.DrawRoundRect(rect, 10, 10, gp);
+                using var border = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1, Color = new SKColor(255, 255, 255, 31) };
+                var inner = rect; inner.Inflate(-0.5f, -0.5f);
+                k.DrawRoundRect(inner, 9.5f, 9.5f, border);
+            }
+            return surf.Snapshot();
+        }
+
+        // One ribbon: stroke gradient across the path's bounding box.
+        static void Ribbon(SKCanvas k, string d, float width, float opacity, bool r1, bool round)
+        {
+            using var path = SKPath.ParseSvgPathData(d);
+            var b = path.TightBounds;
+            SKColor[] cols; float[] pos;
+            if (r1)
+            {
+                cols = new[] { Col("#3D7BFF", 0), Col("#7B5CFF", .55f * opacity), Col("#FF4FA3", .45f * opacity), Col("#FF9F43", 0) };
+                pos = new[] { 0f, .35f, .7f, 1f };
+            }
+            else
+            {
+                cols = new[] { Col("#12B0BA", 0), Col("#12B0BA", .45f * opacity), Col("#3D7BFF", 0) };
+                pos = new[] { 0f, .5f, 1f };
+            }
+            using var p = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = width,
+                StrokeCap = round ? SKStrokeCap.Round : SKStrokeCap.Butt,
+                Shader = SKShader.CreateLinearGradient(new SKPoint(b.Left, 0), new SKPoint(b.Right, 0), cols, pos, SKShaderTileMode.Clamp) };
+            k.DrawPath(path, p);
+        }
+        static SKColor Col(string hex, float a) => SKColor.Parse(hex).WithAlpha((byte)Math.Round(255 * a));
+
+        // ------------------------------------------------------------------ frames
+        public void Init() { background = BuildBackground(); }
+
+        // Everything: background, values, fans. dtSec drives the easing.
+        public void DrawInk(SKCanvas canvas, double dtSec)
+        {
+            c = canvas; dt = dtSec;
+            lock (feed.Lock)
+            {
+                st = feed.Current ?? new State();
+                hist = feed.History.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+            }
+            c.DrawImage(background, 0, 0);
+            for (int n = 0; n < layout.Columns.Count; n++)
+            {
+                var col = layout.Columns[n];
+                if (col.Type == "rings") DrawRings(n, col);
+                else if (col.Type == "device") DrawDevice(n, col);
+                else DrawClockStorage(col);
+            }
+            DrawHealth();
+            DrawFanLayer(0);
+        }
+
+        // Only the fan regions: background under them, then the fans turned by dtSec.
+        public void DrawFans(SKCanvas canvas, double dtSec)
+        {
+            c = canvas;
+            foreach (var r in FanRects)
+            {
+                c.Save(); c.ClipRect(r);
+                c.DrawImage(background, 0, 0);
+                c.Restore();
+            }
+            DrawFanLayer(dtSec);
+        }
+
+        void DrawFanLayer(double dtSec)
+        {
+            fanDt = dtSec;
+            for (int n = 0; n < layout.Columns.Count; n++)
+            {
+                var col = layout.Columns[n];
+                if (col.Type != "device") continue;
+                if (col.CardFan != null) GraphicsCard("c" + n + ".card", col.X + 184, 262, 166, 44, V(col.CardFan));
+                for (int i = 0; i < col.Fans.Count; i++)
+                    SingleFan("c" + n + ".f" + i, col.X + 184 + 28 + 55 * i - 20, 262, 40, V(col.Fans[i].Source));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------- window
+    public sealed class PanelForm : Form
+    {
+        readonly Panel panel;
+        readonly SKBitmap fb;
+        readonly System.Drawing.Bitmap gdi;
+        readonly SKCanvas canvas;
+        readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 33 };
+        readonly System.Windows.Forms.Timer place = new System.Windows.Forms.Timer { Interval = 5000 };
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        double lastInk = -1, lastFan, lastRequestCheck;
+        readonly Action<string> log;
+        readonly string previewRequest, previewPng;
+
+        public PanelForm(Panel panel, Action<string> log, string logDir)
+        {
+            this.panel = panel; this.log = log;
+            previewRequest = Path.Combine(logDir, "preview.request");
+            previewPng = Path.Combine(logDir, "preview.png");
+            Text = "Agent Panel";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            BackColor = System.Drawing.Color.FromArgb(18, 15, 28);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.Opaque, true);
+            fb = new SKBitmap(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
+            gdi = new System.Drawing.Bitmap(Panel.W, Panel.H, fb.RowBytes, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, fb.GetPixels());
+            canvas = new SKCanvas(fb);
+            tick.Tick += (s, e) => Frame();
+            place.Tick += (s, e) => Place();
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => { log("display settings changed"); Place(); };
+        }
+
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80;          // WS_EX_TOOLWINDOW: not in Alt-Tab
+                cp.ExStyle |= 0x08000000;    // WS_EX_NOACTIVATE: never takes focus
+                return cp;
+            }
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            Place();
+            Frame();
+            tick.Start(); place.Start();
+        }
+
+        // Cover the 1920x480 screen; hide when it is not attached.
+        void Place()
+        {
+            var screen = Screen.AllScreens.FirstOrDefault(s => s.Bounds.Width == Panel.W && s.Bounds.Height == Panel.H);
+            if (screen == null)
+            {
+                if (Visible) { Hide(); log("no 1920x480 screen: hidden"); }
+                return;
+            }
+            if (Bounds != screen.Bounds) { Bounds = screen.Bounds; log($"placed on {screen.DeviceName} at {screen.Bounds.X},{screen.Bounds.Y}"); }
+            if (!Visible) Show();
+        }
+
+        void Frame()
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            if (lastInk < 0 || now - lastInk >= 0.098)
+            {
+                panel.DrawInk(canvas, lastInk < 0 ? 1 : now - lastInk);
+                lastInk = now; lastFan = now;
+                canvas.Flush();
+                Invalidate();
+                if (now - lastRequestCheck >= 0.5) { lastRequestCheck = now; SavePreviewIfAsked(); }
+            }
+            else
+            {
+                panel.DrawFans(canvas, now - lastFan);
+                lastFan = now;
+                canvas.Flush();
+                foreach (var r in panel.FanRects) Invalidate(new System.Drawing.Rectangle(r.Left, r.Top, r.Width, r.Height));
+            }
+        }
+
+        // The tray's "preview" writes preview.request; the current frame is then saved as preview.png.
+        void SavePreviewIfAsked()
+        {
+            if (!File.Exists(previewRequest)) return;
+            try
+            {
+                File.Delete(previewRequest);
+                using var img = SKImage.FromPixels(fb.PeekPixels());
+                using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+                var tmp = previewPng + ".tmp";
+                File.WriteAllBytes(tmp, data.ToArray());
+                File.Move(tmp, previewPng, true);
+            }
+            catch (Exception ex) { log("preview failed: " + ex.Message); }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            var r = e.ClipRectangle;
+            g.DrawImage(gdi, r, r, System.Drawing.GraphicsUnit.Pixel);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { Cursor.Hide(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { Cursor.Show(); base.OnMouseLeave(e); }
+    }
+
+    public static class Program
+    {
+        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        static string logPath;
+        static void Log(string m)
+        {
+            try { File.AppendAllText(logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + m + Environment.NewLine); }
+            catch { }
+        }
+
+        // Run the window until it is closed or the process ends. Returns the exit code.
+        public static int Run(string url, string configPath, string log)
+        {
+            logPath = log;
+            int code = 0;
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    SetProcessDpiAwarenessContext(new IntPtr(-4));   // per-monitor v2: one panel pixel = one screen pixel
+                    Application.EnableVisualStyles();
+                    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var layout = Layout.Load(configPath);
+                    var feed = new Feed(url, layout.HistorySources);
+                    bool ok = feed.PollOnce();
+                    long tPoll = sw.ElapsedMilliseconds;
+                    feed.Start();
+                    var panel = new Panel(layout, feed);
+                    panel.Init();
+                    Log($"renderer started ({layout.Columns.Count} columns, first poll {(ok ? "ok" : "failed")} {tPoll} ms, background {sw.ElapsedMilliseconds - tPoll} ms)");
+                    Application.Run(new PanelForm(panel, Log, Path.GetDirectoryName(log)));
+                }
+                catch (Exception ex) { Log("fatal: " + ex); code = 1; }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start(); t.Join();
+            return code;
+        }
+
+        // One frame to a PNG, without a window: from the service (polled `polls` times, a second apart),
+        // or from a state file when statePath is given.
+        public static void RenderPng(string url, string configPath, string statePath, string path, int polls)
+        {
+            var layout = Layout.Load(configPath);
+            var feed = new Feed(url, layout.HistorySources);
+            if (!string.IsNullOrEmpty(statePath)) feed.LoadFile(statePath);
+            else for (int i = 0; i < polls; i++) { feed.PollOnce(); if (i < polls - 1) Thread.Sleep(1000); }
+            var panel = new Panel(layout, feed);
+            panel.Init();
+            using var bmp = new SKBitmap(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
+            using var cv = new SKCanvas(bmp);
+            panel.DrawInk(cv, 1);
+            cv.Flush();
+            using var img = SKImage.FromBitmap(bmp);
+            using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+            File.WriteAllBytes(path, data.ToArray());
+        }
+    }
+}
