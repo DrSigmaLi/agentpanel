@@ -53,6 +53,29 @@ Invoke-RestMethod http://127.0.0.1:8830/api/sensors | Format-Table id, hardware,
 
 To remove the panel, run `./uninstall.ps1` (elevated). It stops the panel and removes the tasks; it deletes no files.
 
+## Wallpaper Engine on the bar screen
+
+A corners page shows the bar screen's own wallpaper. Wallpaper Engine keeps playing it while a full-screen
+page covers it: its "pause while another application is maximized / fullscreen" does not count the panel,
+and its command line pauses only all monitors at once. With a `wallpaper_engine` entry the panel instead
+closes the wallpaper on that one monitor while a full-screen page shows, and opens it again for a corners
+page, when the panel is paused or switched off, and if the renderer stops:
+
+```json
+"wallpaper_engine": { "exe": "…\\wallpaper_engine\\wallpaper64.exe", "monitor": 2, "playlist": "BarScreen" }
+```
+
+- `monitor` is Wallpaper Engine's monitor index, counted from 0 (`MonitorN` in its `config.json`).
+- `playlist` is the name of a saved playlist, or give `file` (a wallpaper's `project.json` or media file).
+  **The name must be ASCII**: the command line loses other characters, and an `openPlaylist` with a
+  Chinese name opens nothing (exit code 5). The panel ignores a non-ASCII entry and logs why.
+- Closing a wallpaper also frees its video memory; going back to a corners page takes a second or two
+  while the playlist loads again.
+- Nothing is sent while Wallpaper Engine is not running (a command would start it). If it restarts, it
+  loads its saved wallpapers, and the panel closes the bar screen's one again within 30 s.
+- Stopping the display task by hand (not from the tray) leaves the wallpaper closed until the next
+  corners page.
+
 ## Settings page
 
 Open <http://127.0.0.1:8830/settings> (or **Settings…** in the tray menu). Pick a page in the tabs; the

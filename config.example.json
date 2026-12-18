@@ -60,6 +60,11 @@
     { "type": "clock_storage" }
   ],
   "next_page_hotkey": "Ctrl+Alt+0",
+  "wallpaper_engine": {
+    "exe": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe",
+    "monitor": 2,
+    "playlist": "BarScreen"
+  },
   "pages": [
     { "id": "hardware", "title": "Hardware", "hotkey": "Ctrl+Alt+2", "layout": "columns" },
     { "id": "wallpaper", "title": "Wallpaper", "hotkey": "Ctrl+Alt+3", "layout": "corners",
