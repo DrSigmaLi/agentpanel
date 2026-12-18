@@ -262,7 +262,11 @@ namespace AgentPanelControl
             {
                 if (Paused)
                 {
-                    if (renderer != null && !renderer.HasExited) { renderer.Kill(); Log("paused: renderer stopped"); }
+                    if (renderer != null)
+                    {
+                        if (!renderer.HasExited) { renderer.Kill(); Log("paused: renderer stopped"); }
+                        GiveWallpaperBack("paused");
+                    }
                     renderer = null;
                     return;
                 }
@@ -279,6 +283,7 @@ namespace AgentPanelControl
                         Log("renderer exited with code " + renderer.ExitCode.ToString(Inv));
                         failures++;
                         nextStart = DateTime.Now.AddSeconds(Math.Min(60, 5 * failures));
+                        GiveWallpaperBack("renderer exited");
                     }
                     renderer = null;
                 }
@@ -522,7 +527,39 @@ namespace AgentPanelControl
         {
             Log("exit from the tray");
             StopRenderer();
+            GiveWallpaperBack("exit");
             Application.ExitThread();
+        }
+
+        // The renderer closes Wallpaper Engine's wallpaper on the bar screen while a full-screen page covers it
+        // (config "wallpaper_engine"). When the renderer is stopped (pause, switch to the alternate panel, exit)
+        // or dies, it cannot open it again itself, so the controller does: the screen is never left without one.
+        static void GiveWallpaperBack(string why)
+        {
+            try
+            {
+                var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(configPath), opts);
+                if (!doc.RootElement.TryGetProperty("wallpaper_engine", out var we) || we.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+                string Str(string n) => we.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : "";
+                string exe = Str("exe"), playlist = Str("playlist"), file = Str("file");
+                int monitor = we.TryGetProperty("monitor", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.Number ? m.GetInt32() : -1;
+                string target = playlist.Length > 0 ? playlist : file;
+                if (exe.Length == 0 || monitor < 0 || target.Length == 0) return;
+                foreach (char c in target) if (c < 32 || c >= 127) return;   // the renderer does not use such a name either
+                int running = 0;
+                foreach (var name in new[] { "wallpaper64", "wallpaper32" })
+                    foreach (var p in Process.GetProcessesByName(name)) { running++; p.Dispose(); }
+                if (running == 0) return;   // a -control command would start Wallpaper Engine
+                var psi = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+                foreach (var a in playlist.Length > 0
+                         ? new[] { "-control", "openPlaylist", "-playlist", playlist, "-monitor", monitor.ToString(Inv) }
+                         : new[] { "-control", "openWallpaper", "-file", file, "-monitor", monitor.ToString(Inv) })
+                    psi.ArgumentList.Add(a);
+                Process.Start(psi)?.Dispose();
+                Log($"wallpaper engine: wallpaper given back on monitor {monitor} ({why})");
+            }
+            catch (Exception ex) { Log("wallpaper engine: wallpaper not given back: " + ex.Message); }
         }
     }
 }

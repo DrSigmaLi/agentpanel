@@ -154,10 +154,80 @@ namespace AgentPanel
         public readonly List<RingItem> Rings = new List<RingItem>();
     }
 
+    // Wallpaper Engine on the bar screen (config "wallpaper_engine": { "exe", "monitor", "playlist" or "file" }).
+    // Its command line pauses only all monitors at once, and its own "pause while another application is
+    // maximized / fullscreen" does not count the panel's window (measured 2026-12-18). So while a full-screen
+    // page covers the bar screen its wallpaper is closed on that one monitor (freeing GPU and video memory),
+    // and it is opened again for a corners page, and whenever the panel stops showing.
+    public sealed class WallpaperEngine
+    {
+        public string Exe = "", Playlist = "", File = "";
+        public int Monitor = -1;
+        // Its command line loses a non-ASCII playlist name or path (measured 2026-12-18: openPlaylist with a
+        // Chinese name exits 5 and opens nothing, an ASCII name works), so such a setting is not used at all:
+        // closing a wallpaper that cannot be opened again would leave the screen without one.
+        static bool Ascii(string s) => s.All(c => c >= 32 && c < 127);
+        string Target => Playlist.Length > 0 ? Playlist : File;
+        public bool Configured => Exe.Length > 0 && Monitor >= 0 && Target.Length > 0 && Ascii(Target);
+        bool? shown;
+        bool warned;
+        int wePid;
+        DateTime nextCheck = DateTime.MinValue;
+
+        // Wallpaper Engine's main process (the oldest wallpaper64/32; a -control call runs a short-lived second one).
+        static int MainPid()
+        {
+            var all = System.Diagnostics.Process.GetProcessesByName("wallpaper64").Concat(System.Diagnostics.Process.GetProcessesByName("wallpaper32")).ToList();
+            int pid = 0; var oldest = DateTime.MaxValue;
+            foreach (var p in all)
+            {
+                try { if (p.StartTime < oldest) { oldest = p.StartTime; pid = p.Id; } } catch { }
+                p.Dispose();
+            }
+            return pid;
+        }
+
+        // show: open the playlist (or file) on the monitor; false: close the wallpaper there. Sent on a change,
+        // and again when Wallpaper Engine has restarted (it then loads its saved wallpapers); nothing is sent
+        // while it is not running, since a command would start it. Called often: checks at most every 30 s
+        // when nothing changed.
+        public void Show(bool show, Action<string> log, bool force = false)
+        {
+            if (!Configured)
+            {
+                if (!warned && Exe.Length > 0 && Target.Length > 0 && !Ascii(Target))
+                    log?.Invoke("wallpaper engine: not used, its command line cannot take the non-ASCII name '" + Target + "': give the playlist an ASCII name");
+                warned = true;
+                return;
+            }
+            var now = DateTime.UtcNow;
+            if (!force && now < nextCheck && (shown == null || shown == show)) return;
+            nextCheck = now.AddSeconds(30);
+            int pid = MainPid();
+            if (pid == 0) { if (shown != null) log?.Invoke("wallpaper engine not running"); shown = null; wePid = 0; return; }
+            if (!force && shown == show && pid == wePid) return;
+            if (shown != null && pid != wePid) log?.Invoke("wallpaper engine restarted");
+            shown = show; wePid = pid;
+            var args = new List<string> { "-control" };
+            if (!show) args.AddRange(new[] { "closeWallpaper", "-monitor", Monitor.ToString(CultureInfo.InvariantCulture) });
+            else if (Playlist.Length > 0) args.AddRange(new[] { "openPlaylist", "-playlist", Playlist, "-monitor", Monitor.ToString(CultureInfo.InvariantCulture) });
+            else args.AddRange(new[] { "openWallpaper", "-file", File, "-monitor", Monitor.ToString(CultureInfo.InvariantCulture) });
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(Exe) { UseShellExecute = false, CreateNoWindow = true };
+                foreach (var a in args) psi.ArgumentList.Add(a);
+                System.Diagnostics.Process.Start(psi)?.Dispose();
+                log?.Invoke("wallpaper engine: " + string.Join(" ", args));
+            }
+            catch (Exception ex) { log?.Invoke("wallpaper engine command failed: " + ex.Message); }
+        }
+    }
+
     public sealed class Layout
     {
         public readonly List<Column> Columns = new List<Column>();
         public readonly List<PageDef> Pages = new List<PageDef>();
+        public readonly WallpaperEngine Wallpaper = new WallpaperEngine();
         static readonly Dictionary<string, int> Widths = new Dictionary<string, int> { ["rings"] = 262, ["device"] = 368, ["clock_storage"] = 298 };
 
         static string S(JsonElement e, string n, string d = null) =>
@@ -209,6 +279,11 @@ namespace AgentPanel
                 layout.Columns.Add(col);
             }
             LoadPages(doc.RootElement, layout);
+            if (doc.RootElement.TryGetProperty("wallpaper_engine", out var we) && we.ValueKind == JsonValueKind.Object)
+            {
+                layout.Wallpaper.Exe = S(we, "exe", ""); layout.Wallpaper.Monitor = (int)D(we, "monitor", -1);
+                layout.Wallpaper.Playlist = S(we, "playlist", ""); layout.Wallpaper.File = S(we, "file", "");
+            }
             if (layout.Columns.Count == 0 && layout.Pages.Any(p => p.Kind == "columns" && p.Enabled))
                 throw new InvalidDataException("the configuration has no columns");
             // Columns without an "x": with none given, spread evenly between 16 px margins; otherwise each
@@ -1338,7 +1413,7 @@ namespace AgentPanel
             gdi = new System.Drawing.Bitmap(Panel.W, Panel.H, fb.RowBytes, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, fb.GetPixels());
             canvas = new SKCanvas(fb);
             tick.Tick += (s, e) => Frame();
-            place.Tick += (s, e) => Place();
+            place.Tick += (s, e) => { Place(); if (page != null) layout.Wallpaper.Show(OnCorners, log); };
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => { log("display settings changed"); Place(); };
         }
 
@@ -1381,6 +1456,7 @@ namespace AgentPanel
             if (page == next) return;
             page = next;
             log($"page {page.Id} ({page.Kind})");
+            layout.Wallpaper.Show(page.Kind == "corners", log);
             foreach (var w in corners) { w.Hide(); w.Dispose(); }
             corners.Clear();
             if (OnCorners)
@@ -1566,6 +1642,7 @@ namespace AgentPanel
                     var form = new PanelForm(panel, layout, feed, configPath, Log, Path.GetDirectoryName(log));
                     Application.Run(form);
                     if (form.ReloadRequested) code = 3;
+                    else layout.Wallpaper.Show(true, Log, force: true);   // the panel is gone: give the screen its wallpaper back
                 }
                 catch (Exception ex) { Log("fatal: " + ex); code = 1; }
             });
