@@ -34,6 +34,9 @@ namespace AgentPanel
         public Dictionary<string, double> Ext = new Dictionary<string, double>();
         public List<(string label, string id)> Disks = new List<(string, string)>();
         public bool Elevated = true;
+        // "usage": numbers as "claude.today" (source "usage:claude.today"), and each provider's rate24h
+        public Dictionary<string, double> Usage = new Dictionary<string, double>();
+        public Dictionary<string, double[]> UsageRate = new Dictionary<string, double[]>();
 
         public static State Parse(JsonElement r)
         {
@@ -47,6 +50,17 @@ namespace AgentPanel
                     s.Disks.Add((e.GetProperty("label").GetString() ?? "", e.GetProperty("id").GetString() ?? ""));
             if (r.TryGetProperty("elevated", out var el) && (el.ValueKind == JsonValueKind.True || el.ValueKind == JsonValueKind.False))
                 s.Elevated = el.GetBoolean();
+            if (r.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
+                foreach (var prov in u.EnumerateObject())
+                {
+                    if (prov.Value.ValueKind != JsonValueKind.Object) continue;
+                    foreach (var f in prov.Value.EnumerateObject())
+                    {
+                        if (f.Value.ValueKind == JsonValueKind.Number) s.Usage[prov.Name + "." + f.Name] = f.Value.GetDouble();
+                        else if (f.Value.ValueKind == JsonValueKind.Array && f.Name == "rate24h")
+                            s.UsageRate[prov.Name] = f.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number ? x.GetDouble() : 0).ToArray();
+                    }
+                }
             return s;
         }
 
@@ -56,6 +70,7 @@ namespace AgentPanel
             if (string.IsNullOrEmpty(src)) return null;
             if (src.StartsWith("lhm:", StringComparison.Ordinal)) return Lhm.TryGetValue(src.Substring(4), out var a) ? a : (double?)null;
             if (src.StartsWith("ext:", StringComparison.Ordinal)) return Ext.TryGetValue(src.Substring(4), out var b) ? b : (double?)null;
+            if (src.StartsWith("usage:", StringComparison.Ordinal)) return Usage.TryGetValue(src.Substring(6), out var c) ? c : (double?)null;
             return null;
         }
     }
@@ -93,8 +108,11 @@ namespace AgentPanel
         public string Id = "", Title = "", Hotkey = "", Kind = "columns";
         public bool Enabled = true;
         public readonly Dictionary<string, AreaDef> Areas = new Dictionary<string, AreaDef>();
+        public readonly List<AgentDef> Agents = new List<AgentDef>();
+        public readonly List<FooterDef> Footers = new List<FooterDef>();
+        public readonly List<DeviceDef> Devices = new List<DeviceDef>();
         public static readonly string[] Corners = { "top_left", "top_right", "bottom_left", "bottom_right" };
-        public static bool Supported(string kind) => kind == "columns" || kind == "corners";
+        public static bool Supported(string kind) => kind == "columns" || kind == "corners" || kind == "agents";
     }
     // One corner area: "empty" (no window), "clock", or "rings" (a title and up to four rings).
     public sealed class AreaDef
@@ -106,9 +124,34 @@ namespace AgentPanel
     // red (empty) to green (full); "sub" is a temperature appended to the label ("CPU 69°").
     public sealed class RingItem
     {
-        public string Label = "", Value, Unit = "", Style = "", Sub;
-        public int Decimals;
+        public string Label = "", Value, Unit = "", Style = "", Sub, SubUnit = "°";
+        public int Decimals, SubDecimals;
         public double Min, Max = 100;
+    }
+
+    // Page layout "agents": four agent cards, a footer row under them, and a column of devices.
+    // An agent's values are sources: the 7-day quota left (%), the week's time left (%), the 5-hour
+    // quota left and its window's time left (%), and both reset times (Unix s). Its chart is either a
+    // recorded series (/api/series, "invert" draws 100 - value: used instead of left) or the token
+    // usage of a provider per 10 minutes.
+    public sealed class AgentDef
+    {
+        public string Name = "", Org = "", Left7, WeekLeft, Reset7, Left5, Window5, Reset5;
+        public string ChartSeries, ChartUsage, ChartTitle = "";
+        public bool ChartInvert;
+    }
+    // A footer spans the cards From..To: a provider's token usage, or a row of values.
+    public sealed class FooterDef
+    {
+        public int From, To;
+        public string Title = "", Usage;
+        public bool Detail;
+        public readonly List<RingItem> Items = new List<RingItem>();
+    }
+    public sealed class DeviceDef
+    {
+        public string Name = "", Sub = "";
+        public readonly List<RingItem> Rings = new List<RingItem>();
     }
 
     public sealed class Layout
@@ -201,18 +244,50 @@ namespace AgentPanel
                     {
                         if (!areas.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Object) continue;
                         var area = new AreaDef { Type = S(a, "type", "empty"), Title = S(a, "title", "") };
-                        foreach (var it in A(a, "items").Take(4))
-                            area.Items.Add(new RingItem
-                            {
-                                Label = S(it, "label", ""), Value = S(it, "value"), Unit = S(it, "unit", ""), Style = S(it, "style", ""),
-                                Sub = S(it, "sub"), Decimals = (int)D(it, "decimals", 0), Min = D(it, "min", 0), Max = D(it, "max", 100),
-                            });
+                        foreach (var it in A(a, "items").Take(4)) area.Items.Add(ParseRing(it));
                         page.Areas[name] = area;
                     }
+                if (page.Kind == "agents")
+                {
+                    foreach (var g in A(p, "agents").Take(4))
+                    {
+                        var ag = new AgentDef
+                        {
+                            Name = S(g, "name", ""), Org = S(g, "org", ""), Left7 = S(g, "left7"), WeekLeft = S(g, "week_left"),
+                            Reset7 = S(g, "reset7"), Left5 = S(g, "left5"), Window5 = S(g, "window5"), Reset5 = S(g, "reset5"),
+                        };
+                        if (g.TryGetProperty("chart", out var ch) && ch.ValueKind == JsonValueKind.Object)
+                        {
+                            ag.ChartSeries = S(ch, "series"); ag.ChartUsage = S(ch, "usage"); ag.ChartTitle = S(ch, "title", "");
+                            ag.ChartInvert = B(ch, "invert");
+                        }
+                        page.Agents.Add(ag);
+                    }
+                    foreach (var f in A(p, "footers"))
+                    {
+                        var ft = new FooterDef { From = (int)D(f, "from", 0), To = (int)D(f, "to", 0), Title = S(f, "title", ""),
+                                                 Usage = S(f, "usage"), Detail = B(f, "detail") };
+                        foreach (var it in A(f, "items").Take(4)) ft.Items.Add(ParseRing(it));
+                        page.Footers.Add(ft);
+                    }
+                    foreach (var d in A(p, "devices").Take(3))
+                    {
+                        var dev = new DeviceDef { Name = S(d, "name", ""), Sub = S(d, "sub", "") };
+                        foreach (var it in A(d, "rings").Take(4)) dev.Rings.Add(ParseRing(it));
+                        page.Devices.Add(dev);
+                    }
+                }
                 layout.Pages.Add(page);
             }
             if (layout.Pages.Count == 0) layout.Pages.Add(new PageDef { Id = "panel", Kind = "columns" });
         }
+
+        static RingItem ParseRing(JsonElement it) => new RingItem
+        {
+            Label = S(it, "label", ""), Value = S(it, "value"), Unit = S(it, "unit", ""), Style = S(it, "style", ""),
+            Sub = S(it, "sub"), SubUnit = S(it, "sub_unit", "°"), SubDecimals = (int)D(it, "sub_decimals", 0),
+            Decimals = (int)D(it, "decimals", 0), Min = D(it, "min", 0), Max = D(it, "max", 100),
+        };
 
         static Cell ParseCell(JsonElement e)
         {
@@ -256,6 +331,7 @@ namespace AgentPanel
         public Feed(string baseUrl, IEnumerable<string> historySources)
         {
             url = baseUrl.TrimEnd('/') + "/api/state";
+            seriesUrl = baseUrl.TrimEnd('/') + "/api/series";
             foreach (var s in historySources) History[s] = new List<double>();
         }
 
@@ -297,9 +373,34 @@ namespace AgentPanel
             }
         }
 
+        // /api/series: one value a minute for 24 h per recorded source, oldest first (null: none).
+        public volatile Dictionary<string, double?[]> Series = new Dictionary<string, double?[]>();
+        readonly string seriesUrl;
+        public void PollSeries()
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(http.GetStringAsync(seriesUrl).GetAwaiter().GetResult());
+                var d = new Dictionary<string, double?[]>();
+                foreach (var p in doc.RootElement.GetProperty("data").EnumerateObject())
+                    d[p.Name] = p.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number ? x.GetDouble() : (double?)null).ToArray();
+                Series = d;
+            }
+            catch { }
+        }
+
         public void Start()
         {
-            var t = new Thread(() => { while (true) { PollOnce(); Thread.Sleep(1000); } }) { IsBackground = true, Name = "feed" };
+            var t = new Thread(() =>
+            {
+                var nextSeries = DateTime.MinValue;
+                while (true)
+                {
+                    PollOnce();
+                    if (!Fixed && DateTime.UtcNow >= nextSeries) { PollSeries(); nextSeries = DateTime.UtcNow.AddSeconds(60); }
+                    Thread.Sleep(1000);
+                }
+            }) { IsBackground = true, Name = "feed" };
             t.Start();
         }
     }
@@ -659,6 +760,200 @@ namespace AgentPanel
             }
         }
 
+        // ------------------------------------------------------------------ agents page (layout "agents")
+        // Four 372 x 372 agent cards from x 16, 384 apart; a 66 px footer row under them; a 352 px
+        // column on the right with the clock and up to three devices (TokenMaster's way of showing a quota:
+        // a big "left" number, and per window a bar of the share used with a mark at the time elapsed).
+        public static SKRect AgentCard(int i) => new SKRect(16 + i * 384, 16, 16 + i * 384 + 372, 388);
+        const int DevX = 1552;
+        readonly Dictionary<string, SKImage> pageBackgrounds = new Dictionary<string, SKImage>();
+
+        SKImage AgentsBackground(PageDef p)
+        {
+            if (pageBackgrounds.TryGetValue(p.Id, out var img)) return img;
+            var cards = new List<SKRect>();
+            var boxes = new List<SKRect>();
+            for (int i = 0; i < p.Agents.Count; i++)
+            {
+                var r = AgentCard(i);
+                cards.Add(r);
+                boxes.Add(new SKRect(r.Left + 20, 222, r.Right - 20, 372));
+            }
+            foreach (var f in p.Footers)
+                cards.Add(new SKRect(AgentCard(f.From).Left, 398, AgentCard(Math.Max(f.From, f.To)).Right, 464));
+            cards.Add(new SKRect(DevX, 16, DevX + 352, 464));
+            img = BuildBackground(cards, boxes);
+            pageBackgrounds[p.Id] = img;
+            return img;
+        }
+
+        // Token counts: 32.9M, 129M, 4.46B, 629K.
+        static string Tok(double v)
+        {
+            if (v >= 1e9) return F(v / 1e9, v >= 1e11 ? 0 : v >= 1e10 ? 1 : 2) + "B";
+            if (v >= 1e6) return F(v / 1e6, v >= 1e8 ? 0 : 1) + "M";
+            if (v >= 1e3) return F(v / 1e3, v >= 1e5 ? 0 : 1) + "K";
+            return F(v, 0);
+        }
+
+        public void DrawAgentsInk(SKCanvas canvas, PageDef p, double dtSec)
+        {
+            c = canvas; dt = dtSec;
+            Dictionary<string, double?[]> series;
+            lock (feed.Lock) st = feed.Current ?? new State();
+            series = feed.Series;
+            c.DrawImage(AgentsBackground(p), 0, 0);
+            for (int i = 0; i < p.Agents.Count; i++) DrawAgentCard(i, p.Agents[i], series);
+            foreach (var f in p.Footers) DrawFooter(f);
+            DrawDeviceColumn(p);
+            DrawHealth();
+            DrawToast();
+        }
+
+        void DrawAgentCard(int i, AgentDef a, Dictionary<string, double?[]> series)
+        {
+            var r = AgentCard(i);
+            float x0 = r.Left + 20, w = 332;
+            Text(a.Name, x0, 24, 24, White, 500);
+            if (a.Org.Length > 0) Text(a.Org, x0 + Font(500, 24, HasCjk(a.Name)).MeasureText(a.Name) + 10, 33, 14, Faint);
+            var l7 = V(a.Left7);
+            Text("7-day left", x0, 64, 14, Dim);
+            Text(l7 == null ? "–" : F(l7.Value, 0) + "%", x0 + w, 58, 46, l7 == null ? Faint : QuotaColor(l7.Value / 100), 700, "right");
+            WindowRow("5 h", x0, 122, w, V(a.Left5), V(a.Window5), V(a.Reset5), false, "a" + i + "5");
+            WindowRow("7 d", x0, 166, w, l7, V(a.WeekLeft), V(a.Reset7), true, "a" + i + "7");
+            DrawAgentChart(x0, 222, w, 150, a, series);
+        }
+
+        // A window's bar: the fill is the share used; the white mark is how much of the window's time has run.
+        void WindowRow(string label, float x, float y, float w, double? left, double? timeLeft, double? reset, bool week, string key)
+        {
+            Text(label, x, y, 16, Light, 600);
+            string info;
+            if (left == null) info = week ? "no data" : "no 5 h window";
+            else
+            {
+                info = "used " + F(100 - left.Value, 0) + "%";
+                if (reset != null)
+                {
+                    var t = DateTimeOffset.FromUnixTimeSeconds((long)reset.Value).ToLocalTime();
+                    info += " · resets " + t.ToString(week ? "ddd HH:mm" : "HH:mm", EnGb);
+                }
+            }
+            Text(info, x + w, y + 2, 14, left == null ? Faint : Dim, 400, "right");
+            Bar(x, y + 24, w, 10, Ease(key, left == null ? 0 : Clamp01((100 - left.Value) / 100)));
+            if (left != null && timeLeft != null)
+            {
+                float mx = x + (float)((1 - Clamp01(timeLeft.Value / 100)) * (w - 1));
+                fill.Shader = null; fill.Color = new SKColor(0, 0, 0, 120);
+                c.DrawRoundRect(new SKRect(mx - 2, y + 18, mx + 2, y + 40), 2, 2, fill);
+                fill.Color = White;
+                c.DrawRoundRect(new SKRect(mx - 1, y + 19, mx + 1, y + 39), 1, 1, fill);
+            }
+        }
+
+        // The card's chart: a recorded series over 24 h (percent, 0-100) or a provider's tokens per 10 min.
+        void DrawAgentChart(float x, float y, float w, float h, AgentDef a, Dictionary<string, double?[]> series)
+        {
+            double[] vals = null; bool percent = true;
+            if (a.ChartSeries != null && series != null && series.TryGetValue(a.ChartSeries, out var arr) && arr.Count(v => v != null) >= 2)
+                vals = arr.Select(v => v == null ? double.NaN : (a.ChartInvert ? 100 - v.Value : v.Value)).ToArray();
+            else if (a.ChartUsage != null && st.UsageRate.TryGetValue(a.ChartUsage, out var rate) && rate.Any(v => v > 0))
+            { vals = rate; percent = false; }
+            Text(a.ChartTitle, x + 10, y + 6, 12, Faint);
+            if (vals == null) { Text(a.ChartSeries != null || a.ChartUsage != null ? "collecting…" : "", x + w / 2, y + h / 2 - 8, 13, Faint, 400, "center"); return; }
+            float x0 = x + 10, x1 = x + w - 10, yb = y + h - 12, yt = y + 30;
+            double hi = percent ? 100 : Math.Max(1, vals.Where(v => !double.IsNaN(v)).DefaultIfEmpty(1).Max());
+            if (!percent) Text("peak " + Tok(hi), x1, y + 6, 12, Faint, 400, "right");
+            using var line = new SKPath();
+            using var area = new SKPath();
+            bool open = false; float lastX = 0;
+            int n = vals.Length;
+            for (int k = 0; k < n; k++)
+            {
+                double v = vals[k];
+                float px = x0 + (x1 - x0) * k / Math.Max(1, n - 1);
+                if (double.IsNaN(v)) { if (open) { area.LineTo(lastX, yb); area.Close(); open = false; } continue; }
+                float py = yb - (float)(Clamp01(v / hi) * (yb - yt));
+                if (!open) { line.MoveTo(px, py); area.MoveTo(px, yb); area.LineTo(px, py); open = true; }
+                else { line.LineTo(px, py); area.LineTo(px, py); }
+                lastX = px;
+            }
+            if (open) { area.LineTo(lastX, yb); area.Close(); }
+            fill.Color = SKColors.White;
+            fill.Shader = SKShader.CreateLinearGradient(new SKPoint(0, yt), new SKPoint(0, yb),
+                new[] { new SKColor(0x5B, 0x8C, 0xFF, 115), new SKColor(0x5B, 0x8C, 0xFF, 0) }, null, SKShaderTileMode.Clamp);
+            c.DrawPath(area, fill);
+            fill.Shader.Dispose(); fill.Shader = null;
+            stroke.Shader = null; stroke.Color = SKColor.Parse("#5B8CFF"); stroke.StrokeWidth = 1.6f;
+            stroke.StrokeCap = SKStrokeCap.Round; stroke.StrokeJoin = SKStrokeJoin.Round;
+            c.DrawPath(line, stroke);
+        }
+
+        // label (dim, 15 px) then value; returns the x after it.
+        float Seg(float x, float y, string label, string value, float vsize, int vweight)
+        {
+            if (label.Length > 0) { Text(label, x, y + (vsize - 15) * 0.7f, 15, Dim); x += Font(400, 15, HasCjk(label)).MeasureText(label) + 6; }
+            Text(value, x, y, vsize, White, vweight);
+            return x + Font(vweight, vsize, HasCjk(value)).MeasureText(value) + 16;
+        }
+
+        void DrawFooter(FooterDef f)
+        {
+            float x = AgentCard(f.From).Left + 20, y = 398;
+            Text(f.Title, x, y + 8, 12, Faint);
+            float by = y + 27;
+            if (f.Usage != null)
+            {
+                double? U(string k) => st.Get("usage:" + f.Usage + "." + k);
+                string T(string k) { var v = U(k); return v == null ? "–" : Tok(v.Value); }
+                x = Seg(x, by, "Today", T("today"), 19, 700);
+                x = Seg(x, by, "7 d", T("d7"), 19, 700);
+                x = Seg(x, by, "30 d", T("d30"), 19, 700);
+                if (f.Detail)
+                {
+                    x = Seg(x, by + 3, "in", T("today_in"), 15, 400);
+                    x = Seg(x, by + 3, "out", T("today_out"), 15, 400);
+                    Seg(x, by + 3, "cache", T("today_cache"), 15, 400);
+                }
+            }
+            else
+                foreach (var it in f.Items)
+                {
+                    var v = V(it.Value);
+                    x = Seg(x, by + 1, it.Label, v == null ? "–" : F(v.Value, it.Decimals) + it.Unit, 17, 700);
+                }
+        }
+
+        // The right column: the clock, then each device as its name and up to four 60 px rings.
+        void DrawDeviceColumn(PageDef p)
+        {
+            int x = DevX;
+            var d = DateTime.Now;
+            Text(d.ToString("dddd · d MMM", EnGb), x + 20, 22, 16, Light);
+            Text(d.ToString("HH:mm", EnGb), x + 332, 12, 36, White, 400, "right");
+            float y = 74;
+            for (int i = 0; i < p.Devices.Count; i++)
+            {
+                var dev = p.Devices[i];
+                if (i > 0) { fill.Shader = null; fill.Color = new SKColor(255, 255, 255, 26); c.DrawRect(new SKRect(x + 12, y - 10, x + 340, y - 9), fill); }
+                Text(dev.Name, x + 20, y, 16, White, 600);
+                if (dev.Sub.Length > 0) Text(dev.Sub, x + 20 + Font(600, 16, HasCjk(dev.Name)).MeasureText(dev.Name) + 6, y + 3, 12, Faint);
+                for (int k = 0; k < dev.Rings.Count; k++)
+                {
+                    var ri = dev.Rings[k];
+                    float rx = x + 20 + k * 82, ry = y + 26;
+                    var v = V(ri.Value);
+                    double f = Ease("d" + i + "." + k, Frac(v, ri.Min, ri.Max));
+                    if (ri.Style == "quota") Ring(rx, ry, 60, 6, f, solid: QuotaColor(f));
+                    else Ring(rx, ry, 60, 6, f);
+                    RingNumber(rx + 30, ry + 30, Fmt(v, ri.Decimals), v == null ? "" : ri.Unit, 15, 10);
+                    Text(ri.Label, rx + 30, y + 88, 12, Light, 400, "center");
+                    if (ri.Sub != null) { var s = V(ri.Sub); if (s != null) Text(F(s.Value, ri.SubDecimals) + ri.SubUnit, rx + 30, y + 104, 11, Faint, 400, "center"); }
+                }
+                y += 130;
+            }
+        }
+
         // ------------------------------------------------------------------ corner areas (pages of layout "corners")
         // The quota colour of a ring: red (empty) through amber to green (full), as the quota rings' gradient.
         static SKColor QuotaColor(double frac)
@@ -700,7 +995,7 @@ namespace AgentPanel
                     else Ring(x, y, 64, 5, f, trackColor: OverlayTrack);
                     RingNumber(x + 32, y + 32, Fmt(v, it.Decimals), v == null ? "" : it.Unit, 17, 11);
                     string label = it.Label;
-                    if (it.Sub != null) { var s = V(it.Sub); if (s != null) label += " " + F(s.Value, 0) + "°"; }
+                    if (it.Sub != null) { var s = V(it.Sub); if (s != null) label += " " + F(s.Value, it.SubDecimals) + it.SubUnit; }
                     Text(label, x + 32, y + 68, 12, OverlayText, 400, "center");
                     x += 76;
                 }
@@ -753,7 +1048,10 @@ namespace AgentPanel
             }
         }
 
-        public SKImage BuildBackground()
+        public SKImage BuildBackground() => BuildBackground(Cards().ToList(),
+            layout.Columns.Where(c => c.Type == "device").Select(col => new SKRect(col.X + 20, 350, col.X + 20 + 328, 350 + 96)).ToList());
+
+        public SKImage BuildBackground(List<SKRect> cards, List<SKRect> boxes)
         {
             var info = new SKImageInfo(W, H, SKColorType.Bgra8888, SKAlphaType.Premul);
             using var surf = SKSurface.Create(info);
@@ -786,7 +1084,6 @@ namespace AgentPanel
                 Ribbon(k, "M600 -20 C 900 160 1300 40 1980 380", 100, 0.85f, false, false);
                 k.Restore();
             }
-            var cards = Cards().ToList();
             // Card shadows (0 8px 28px rgba(0,0,0,.35)), painted outside each card only
             foreach (var rect in cards)
             {
@@ -829,9 +1126,8 @@ namespace AgentPanel
                 var inner = rect; inner.Inflate(-0.5f, -0.5f);
                 k.DrawRoundRect(new SKRoundRect(inner, 15.5f), border);
             }
-            foreach (var col in layout.Columns.Where(c => c.Type == "device"))
+            foreach (var rect in boxes)
             {
-                var rect = new SKRect(col.X + 20, 350, col.X + 20 + 328, 350 + 96);
                 using var gp = new SKPaint { IsAntialias = true, Color = new SKColor(0, 0, 0, 71) };
                 k.DrawRoundRect(rect, 10, 10, gp);
                 using var border = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1, Color = new SKColor(255, 255, 255, 31) };
@@ -1149,6 +1445,18 @@ namespace AgentPanel
                 if (now - lastCorners >= 1) { lastCorners = now; DrawCorners(); }
                 return;
             }
+            if (page != null && page.Kind == "agents")
+            {
+                // no fans here: the whole page 10 times a second (the bars glide)
+                if (lastInk < 0 || now - lastInk >= 0.098)
+                {
+                    panel.DrawAgentsInk(canvas, page, lastInk < 0 ? 1 : now - lastInk);
+                    lastInk = now;
+                    canvas.Flush();
+                    Invalidate();
+                }
+                return;
+            }
             if (lastInk < 0 || now - lastInk >= 0.098)
             {
                 panel.DrawInk(canvas, lastInk < 0 ? 1 : now - lastInk);
@@ -1260,6 +1568,13 @@ namespace AgentPanel
                     parts.Add((name, SKImage.FromBitmap(bmpA)));
                 }
                 img = ComposeCorners(parts);
+            }
+            else if (page.Kind == "agents")
+            {
+                if (string.IsNullOrEmpty(statePath)) feed.PollSeries();
+                using var bmp = new SKBitmap(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
+                using (var cv = new SKCanvas(bmp)) { panel.DrawAgentsInk(cv, page, 1); cv.Flush(); }
+                img = SKImage.FromBitmap(bmp);
             }
             else
             {

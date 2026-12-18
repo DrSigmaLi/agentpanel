@@ -76,7 +76,7 @@ namespace AgentPanelControl
         static ToolStripMenuItem pagesItem;
         static HotkeyWindow hotkeys;
         // The layouts the renderer can draw; a page of any other layout is left out.
-        static readonly HashSet<string> SupportedLayouts = new HashSet<string> { "columns", "corners" };
+        static readonly HashSet<string> SupportedLayouts = new HashSet<string> { "columns", "corners", "agents" };
 
         static void LoadPages()
         {

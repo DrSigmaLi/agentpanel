@@ -163,6 +163,15 @@ tray menu's **Page** submenu. Without it there is one page: the columns.
 | `enabled` | `false` leaves the page out |
 | `areas` | for `corners`: `top_left`, `top_right`, `bottom_left`, `bottom_right`, each `{ "type": "empty" }`, `{ "type": "clock" }` or `{ "type": "rings", "title", "items" }` with up to four rings (`label`, `value`, `unit`, `decimals`, `min`, `max`, `style: "quota"`, and `sub`: a temperature added to the label) |
 
+**`"layout": "agents"`** shows coding agents' quotas the way [TokenMaster](https://github.com/DrSigmaLi/token-master)
+does, plus a compact device column:
+
+| Key | Meaning |
+|---|---|
+| `agents` | up to four cards: `name`, `org`, and sources `left7` (7-day quota left, %), `week_left` (time left in the week, %), `reset7` (Unix s), `left5`, `window5`, `reset5` (the same for a 5-hour window). Each window is a bar of the share used with a white mark at the time elapsed. `chart`: `{ "series": "<source>", "invert": true, "title" }` draws a `record`ed source over 24 h (`invert`: 100 − value), or `{ "usage": "claude" }` the provider's tokens per 10 minutes |
+| `footers` | under the cards, spanning cards `from`..`to`: `{ "usage": "claude", "detail": true }` shows tokens today / 7 days / 30 days (and today's input, output, cache read); or `items`, a row of values |
+| `devices` | up to three, each a `name`, a `sub` line and up to four `rings` (as corner rings; `sub_unit` follows the `sub` value) |
+
 `next_page_hotkey` shows the next page. The page shown is kept in `page.txt` in the log folder, so a
 restart comes back to it; writing a page id into that file switches the page as well. A hotkey that
 another program already holds is skipped and noted in `display.log`.
