@@ -4,18 +4,27 @@
 # Every setting has a default here, so a configuration file only needs what differs.
 $script:PanelDefaults = @{
     port      = 8830
-    language  = 'en'
+    language  = 'auto'   # 'en', 'zh-CN', or 'auto': Chinese when Windows' display language is Chinese
     paths     = @{
         lhm   = '~/.local/share/agentpanel/lhm'
         skia  = '~/.local/share/agentpanel/skia'
+        webview2 = '~/.local/share/agentpanel/webview2'
         build = '~/.local/share/agentpanel/build'
         logs  = '~/.config/agentpanel'
+        data  = '~/.local/share/agentpanel/data'
     }
+    # Token usage from the local Codex, Claude Code and Antigravity session logs (off unless enabled).
+    usage     = @{ enabled = $false; codex = '~/.codex/sessions'; claude = @('~/.claude/projects'); antigravity = '~/.gemini/antigravity/conversations'; days = 31 }
+    # Sources sampled once a minute and kept for 24 h (/api/series), e.g. @('ext:944').
+    record    = @()
     tasks     = @{ service = 'Agent Panel service'; display = 'Agent Panel display' }
     sensors   = @{ skip_hardware = @(); storage_seconds = 30 }
     external  = @{ registry_key = 'HKCU\SOFTWARE\HWiNFO64\VSB'; value_prefix = 'ValueRaw' }
     disks     = @{ min_size_gb = 100; labels = @{} }
-    alternate = $null
+    # The phone page on the local network (off unless enabled): http://<this PC>:<port>/m. Every data
+    # request must carry the access key, kept in <paths.logs>\remote_key.txt, made on first start.
+    # pages: the page ids it shows, in order (empty = every enabled page).
+    remote    = @{ enabled = $false; port = 8831; pages = @() }
 }
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot

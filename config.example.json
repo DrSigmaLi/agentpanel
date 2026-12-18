@@ -58,5 +58,28 @@
       ]
     },
     { "type": "clock_storage" }
+  ],
+  "next_page_hotkey": "Ctrl+Alt+0",
+  "wallpaper_engine": {
+    "exe": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe",
+    "monitor": 2,
+    "playlist": "BarScreen"
+  },
+  "pages": [
+    { "id": "hardware", "title": "Hardware", "hotkey": "Ctrl+Alt+2", "layout": "columns" },
+    { "id": "wallpaper", "title": "Wallpaper", "hotkey": "Ctrl+Alt+3", "layout": "corners",
+      "areas": {
+        "top_left": { "type": "empty" },
+        "top_right": { "type": "clock" },
+        "bottom_left": { "type": "rings", "title": "Agents · 7-day left", "items": [
+          { "label": "Claude", "value": "ext:940", "unit": "%", "style": "quota" },
+          { "label": "Codex", "value": "ext:950", "unit": "%", "style": "quota" },
+          { "label": "Gemini", "value": "ext:910", "unit": "%", "style": "quota" },
+          { "label": "Copilot", "value": "ext:920", "unit": "%", "style": "quota" } ] },
+        "bottom_right": { "type": "rings", "title": "This PC", "items": [
+          { "label": "CPU", "value": "lhm:/amdcpu/0/load/0", "unit": "%", "sub": "lhm:/amdcpu/0/temperature/2" },
+          { "label": "GPU", "value": "lhm:/gpu-nvidia/0/load/0", "unit": "%", "sub": "lhm:/gpu-nvidia/0/temperature/0" },
+          { "label": "RAM", "value": "lhm:/ram/load/0", "unit": "%" } ] }
+      } }
   ]
 }
