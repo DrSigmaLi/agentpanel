@@ -1315,9 +1315,16 @@ namespace AgentPanel
         readonly List<CornerWindow> corners = new List<CornerWindow>();
         Screen screenNow;
 
-        public PanelForm(Panel panel, Layout layout, Action<string> log, string logDir)
+        readonly Feed feed;
+        readonly string configPath;
+        readonly DateTime configStamp;
+        DateTime badStamp;
+        public bool ReloadRequested;
+
+        public PanelForm(Panel panel, Layout layout, Feed feed, string configPath, Action<string> log, string logDir)
         {
-            this.panel = panel; this.layout = layout; this.log = log;
+            this.panel = panel; this.layout = layout; this.log = log; this.feed = feed; this.configPath = configPath;
+            configStamp = File.GetLastWriteTimeUtc(configPath);
             previewRequest = Path.Combine(logDir, "preview.request");
             previewPng = Path.Combine(logDir, "preview.png");
             pageFile = Path.Combine(logDir, "page.txt");
@@ -1438,6 +1445,21 @@ namespace AgentPanel
                 var id = ReadPageId();
                 if (id.Length > 0 && (page == null || id != page.Id)) SetPage(id, true);
                 SavePreviewIfAsked();
+                // The configuration was saved (settings page, or by hand): start again with it. The
+                // controller restarts a renderer that exits with code 3 at once.
+                var stamp = File.GetLastWriteTimeUtc(configPath);
+                if (stamp != configStamp && stamp != badStamp && !ReloadRequested)
+                {
+                    try
+                    {
+                        AgentPanel.Layout.Load(configPath);   // only a configuration that loads is worth a restart
+                        log("configuration changed: restarting");
+                        ReloadRequested = true;
+                        Application.Exit();
+                        return;
+                    }
+                    catch (Exception ex) { badStamp = stamp; log("configuration changed but does not load, kept the old one: " + ex.Message); }
+                }
             }
             if (OnCorners)
             {
@@ -1479,8 +1501,14 @@ namespace AgentPanel
             if (!File.Exists(previewRequest)) return;
             try
             {
+                // An empty request (the tray's snapshot) saves what is on the screen; "<page id>\n<config file>"
+                // (the settings page) draws that page offscreen from that configuration.
+                var req = File.ReadAllText(previewRequest).Split('\n');
                 File.Delete(previewRequest);
-                using var img = OnCorners ? Program.ComposeCorners(corners.Select(w => (w.Corner, w.Snapshot()))) : SKImage.FromPixels(fb.PeekPixels());
+                string reqPage = req[0].Trim(), reqConfig = req.Length > 1 ? req[1].Trim() : "";
+                using var img = reqPage.Length > 0 || reqConfig.Length > 0
+                    ? Program.RenderPage(reqConfig.Length > 0 ? AgentPanel.Layout.Load(reqConfig) : layout, feed, reqPage)
+                    : OnCorners ? Program.ComposeCorners(corners.Select(w => (w.Corner, w.Snapshot()))) : SKImage.FromPixels(fb.PeekPixels());
                 using var data = img.Encode(SKEncodedImageFormat.Png, 100);
                 var tmp = previewPng + ".tmp";
                 File.WriteAllBytes(tmp, data.ToArray());
@@ -1535,7 +1563,9 @@ namespace AgentPanel
                     var panel = new Panel(layout, feed);
                     panel.Init();
                     Log($"renderer started ({layout.Columns.Count} columns, {layout.Pages.Count} pages, first poll {(ok ? "ok" : "failed")} {tPoll} ms, background {sw.ElapsedMilliseconds - tPoll} ms)");
-                    Application.Run(new PanelForm(panel, layout, Log, Path.GetDirectoryName(log)));
+                    var form = new PanelForm(panel, layout, feed, configPath, Log, Path.GetDirectoryName(log));
+                    Application.Run(form);
+                    if (form.ReloadRequested) code = 3;
                 }
                 catch (Exception ex) { Log("fatal: " + ex); code = 1; }
             });
@@ -1553,6 +1583,16 @@ namespace AgentPanel
             var feed = new Feed(url, layout.HistorySources);
             if (!string.IsNullOrEmpty(statePath)) feed.LoadFile(statePath);
             else for (int i = 0; i < polls; i++) { feed.PollOnce(); if (i < polls - 1) Thread.Sleep(1000); }
+            if (string.IsNullOrEmpty(statePath)) feed.PollSeries();
+            using (var img = RenderPage(layout, feed, pageId))
+            using (var data = img.Encode(SKEncodedImageFormat.Png, 100))
+                File.WriteAllBytes(path, data.ToArray());
+        }
+
+        // One page of a layout drawn offscreen (a corners page over a stand-in for the wallpaper): for -Png
+        // and for the settings page's preview. pageId "" or unknown: the first usable page.
+        public static SKImage RenderPage(Layout layout, Feed feed, string pageId)
+        {
             var panel = new Panel(layout, feed);
             var usable = layout.Pages.Where(p => p.Enabled && PageDef.Supported(p.Kind)).ToList();
             var page = layout.Pages.FirstOrDefault(p => p.Id == pageId) ?? usable.FirstOrDefault() ?? layout.Pages[0];
@@ -1571,7 +1611,6 @@ namespace AgentPanel
             }
             else if (page.Kind == "agents")
             {
-                if (string.IsNullOrEmpty(statePath)) feed.PollSeries();
                 using var bmp = new SKBitmap(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
                 using (var cv = new SKCanvas(bmp)) { panel.DrawAgentsInk(cv, page, 1); cv.Flush(); }
                 img = SKImage.FromBitmap(bmp);
@@ -1583,9 +1622,7 @@ namespace AgentPanel
                 using (var cv = new SKCanvas(bmp)) { panel.DrawInk(cv, 1); cv.Flush(); }
                 img = SKImage.FromBitmap(bmp);
             }
-            using (img)
-            using (var data = img.Encode(SKEncodedImageFormat.Png, 100))
-                File.WriteAllBytes(path, data.ToArray());
+            return img;
         }
 
         // The corner areas of a corners page laid over a neutral stand-in for the wallpaper (previews only).

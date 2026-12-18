@@ -50,6 +50,20 @@ Invoke-RestMethod http://127.0.0.1:8830/api/sensors | Format-Table id, hardware,
 
 To remove the panel, run `./uninstall.ps1` (elevated). It stops the panel and removes the tasks; it deletes no files.
 
+## Settings page
+
+Open <http://127.0.0.1:8830/settings> (or **Settings…** in the tray menu). Pick a page in the tabs; the
+preview shows it as the panel would draw it, from live data, including edits not yet applied. Click an
+area of the preview to choose what it shows: a corner's kind (clock, quota rings, device rings, empty),
+a column's kind, and the values in it, each with a picker of every value the data service has and its
+current reading. **Apply to screen** saves the configuration (the previous file is kept as
+`config.json.bak`); the panel restarts with it within a few seconds, and the tray reloads the pages and
+hotkeys. The gear holds the language, the next-page hotkey, usage scanning and the recorded values.
+
+The page writes only through the data service on `127.0.0.1`, and the service accepts a change only
+with its own request header and from its own origin, so another web page in the browser cannot change
+the configuration.
+
 ## The tray icon
 
 Windows 11 puts a new tray icon in the overflow area (the `^` button). To keep it on the taskbar, open

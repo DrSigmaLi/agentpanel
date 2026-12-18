@@ -50,11 +50,11 @@ namespace AgentPanelControl
             ["pause"] = "Pause display", ["resume"] = "Resume display", ["restartRenderer"] = "Restart renderer",
             ["restartService"] = "Restart data service (admin)", ["preview"] = "Preview snapshot", ["logs"] = "Open log folder",
             ["toAlt"] = "Switch to {0} (admin)", ["back"] = "Back to Agent Panel (admin)", ["exit"] = "Exit (starts again at next sign-in)",
-            ["pages"] = "Page", ["next"] = "Next page",
+            ["pages"] = "Page", ["next"] = "Next page", ["settings"] = "Settings…",
         };
         static readonly Dictionary<string, string> ZhCn = new Dictionary<string, string>
         {
-            ["pages"] = "页面", ["next"] = "下一页",
+            ["pages"] = "页面", ["next"] = "下一页", ["settings"] = "设置…",
             ["tip"] = "Agent Panel：{0}", ["alt"] = "已切换到 {0}", ["paused"] = "已暂停显示",
             ["nodata"] = "没有数据：数据服务没有响应", ["notelevated"] = "数据服务没有提权：缺温度和磁盘",
             ["starting"] = "渲染器正在启动", ["ok"] = "正常",
@@ -125,6 +125,24 @@ namespace AgentPanelControl
             if (pages.Count == 0) return;
             int i = pages.FindIndex(p => p.Id == CurrentPage());
             SetPage(pages[(i + 1) % pages.Count].Id, how);
+        }
+
+        static ToolStripSeparator pagesSep;
+        // The "Page" submenu: one item per page (ticked: the one shown), then "Next page". Hidden with one page.
+        static void RebuildPagesMenu()
+        {
+            if (pagesItem == null) return;
+            pagesItem.DropDownItems.Clear();
+            foreach (var p in pages)
+            {
+                var id = p.Id;
+                pagesItem.DropDownItems.Add(new ToolStripMenuItem(p.Title.Length > 0 ? p.Title : p.Id, null, (s, e) => SetPage(id, "menu"))
+                    { Tag = id, ShortcutKeyDisplayString = p.Hotkey });
+            }
+            pagesItem.DropDownItems.Add(new ToolStripSeparator());
+            pagesItem.DropDownItems.Add(new ToolStripMenuItem(T["next"], null, (s, e) => NextPage("menu")) { ShortcutKeyDisplayString = nextHotkey });
+            pagesItem.Visible = pages.Count > 1;
+            RefreshPageChecks();
         }
 
         static void RefreshPageChecks()
@@ -255,9 +273,13 @@ namespace AgentPanelControl
                 }
                 if (renderer != null)
                 {
-                    Log("renderer exited with code " + renderer.ExitCode.ToString(Inv));
-                    failures++;
-                    nextStart = DateTime.Now.AddSeconds(Math.Min(60, 5 * failures));
+                    if (renderer.ExitCode == 3) { Log("renderer restarting with the changed configuration"); nextStart = DateTime.MinValue; }
+                    else
+                    {
+                        Log("renderer exited with code " + renderer.ExitCode.ToString(Inv));
+                        failures++;
+                        nextStart = DateTime.Now.AddSeconds(Math.Min(60, 5 * failures));
+                    }
                     renderer = null;
                 }
                 if (DateTime.Now < nextStart || !ServiceAnswers()) return;
@@ -307,8 +329,27 @@ namespace AgentPanelControl
         }
 
         // ------------------------------------------------------------------ status
+        // The configuration was saved (settings page, or by hand): read the pages again, rebuild the menu's
+        // page list and the hotkeys. The renderer restarts by itself.
+        static DateTime configStamp;
+        static void CheckConfig()
+        {
+            DateTime t;
+            try { t = File.GetLastWriteTimeUtc(configPath); } catch { return; }
+            if (configStamp == default) { configStamp = t; return; }
+            if (t == configStamp) return;
+            configStamp = t;
+            Log("configuration changed: reloading pages and hotkeys");
+            LoadPages();
+            hotkeys?.Dispose(); hotkeys = null;
+            RegisterPageHotkeys();
+            RebuildPagesMenu();
+            Watch();
+        }
+
         static void UpdateStatus()
         {
+            CheckConfig();
             string state; Color color;
             bool alt = Paused && AltRunning;
             if (!Paused)
@@ -376,21 +417,13 @@ namespace AgentPanelControl
             header = new ToolStripMenuItem("Agent Panel") { Enabled = false };
             menu.Items.Add(header);
             menu.Items.Add(new ToolStripSeparator());
-            if (pages.Count > 1)
-            {
-                pagesItem = new ToolStripMenuItem(T["pages"]);
-                foreach (var p in pages)
-                {
-                    var id = p.Id;
-                    pagesItem.DropDownItems.Add(new ToolStripMenuItem(p.Title.Length > 0 ? p.Title : p.Id, null, (s, e) => SetPage(id, "menu"))
-                        { Tag = id, ShortcutKeyDisplayString = p.Hotkey });
-                }
-                pagesItem.DropDownItems.Add(new ToolStripSeparator());
-                pagesItem.DropDownItems.Add(new ToolStripMenuItem(T["next"], null, (s, e) => NextPage("menu")) { ShortcutKeyDisplayString = nextHotkey });
-                pagesItem.DropDownOpening += (s, e) => RefreshPageChecks();
-                menu.Items.Add(pagesItem);
-                menu.Items.Add(new ToolStripSeparator());
-            }
+            pagesItem = new ToolStripMenuItem(T["pages"]);
+            pagesItem.DropDownOpening += (s, e) => RefreshPageChecks();
+            pagesSep = new ToolStripSeparator();
+            menu.Items.Add(pagesItem);
+            menu.Items.Add(new ToolStripMenuItem(T["settings"], null, (s, e) => Open(url + "/settings")));
+            menu.Items.Add(pagesSep);
+            RebuildPagesMenu();
             pauseItem = new ToolStripMenuItem(T["pause"], null, (s, e) => TogglePause());
             menu.Items.Add(pauseItem);
             menu.Items.Add(new ToolStripMenuItem(T["restartRenderer"], null, (s, e) => RestartRenderer()));
