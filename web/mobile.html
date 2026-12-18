@@ -42,6 +42,8 @@ main { padding: 4px 10px 16px; display: -webkit-flex; display: flex; -webkit-fle
 .bar { position: relative; height: 9px; border-radius: 5px; background: rgba(255,255,255,.14); margin: 6px 0 10px; overflow: visible; }
 .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: -webkit-linear-gradient(left, #3D7BFF, #FF9F43, #FF4FA3); background: linear-gradient(90deg, #3D7BFF, #FF9F43, #FF4FA3); }
 .bar.thin { height: 5px; margin: 3px 0 0; }
+.bar.thick { height: 16px; border-radius: 8px; }
+.bar.thick i { border-radius: 8px; }
 .bar.read i { background: #4F8DFF; } .bar.write i { background: #FF7A6B; }
 .mark { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; background: #fff; border-radius: 1px; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
 .rings { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-justify-content: space-around; justify-content: space-around; margin-top: 8px; }
@@ -51,7 +53,12 @@ main { padding: 4px 10px 16px; display: -webkit-flex; display: flex; -webkit-fle
 .ring .lab { font-size: 13px; margin-top: 2px; }
 .ring .sub { font-size: 12px; color: #8C90A6; }
 .chart { margin-top: 6px; }
-.seg { display: inline-block; margin-right: 14px; white-space: nowrap; }
+.chart .cg { stroke: rgba(176,188,201,.22); stroke-width: 1; stroke-dasharray: 1 3; vector-effect: non-scaling-stroke; }
+/* footer values: a table of three equal columns, label at the left, value at the right of each */
+.segs { display: -webkit-flex; display: flex; }
+.seg { -webkit-flex: 1 1 0; flex: 1 1 0; display: -webkit-flex; display: flex; -webkit-justify-content: space-between; justify-content: space-between;
+  -webkit-align-items: baseline; align-items: baseline; white-space: nowrap; min-width: 0; }
+.seg + .seg { margin-left: 16px; }
 .seg b { font-size: 17px; margin-left: 4px; }
 .off { color: #FF6A3D; font-size: 13px; }
 .msg { padding: 40px 20px; text-align: center; color: #B9BDD0; width: 100%; }
@@ -133,7 +140,9 @@ var WORDS = {
   unreachable: ['Cannot reach the panel ({0}). Retrying…', '连不上面板（{0}），正在重试…'],
   notelevated: ['The data service is not elevated: temperatures may be missing.', '数据服务没有提权：可能缺少温度数据。'],
   connect: ['To show this on a phone or tablet: tray menu → Display mode → Phone or tablet…, then scan the QR code.', '要在手机或平板上显示：托盘菜单 → 显示方式 → 手机 / 平板…，然后扫描二维码。'],
-  fullscreen: ['Full screen', '全屏']
+  fullscreen: ['Full screen', '全屏'],
+  left: ['{0}% left', '剩余 {0}%'], used24: ['{0}% used in 24 h', '24 小时用掉 {0}%'], tokens24: ['{0} tokens · 24 h', '24 小时 {0} token'],
+  ago24: ['24 h ago', '24 小时前'], ago12: ['12 h ago', '12 小时前'], now: ['now', '现在']
 };
 var DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], DAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 var zh = /^zh/i.test(navigator.language || '');
@@ -168,60 +177,100 @@ function ringItem(it, s) {
   s = s || 72;
   var v = V(it.value), f = frac(v, num(it, 'min', 0), num(it, 'max', 100));
   var color = it.style === 'quota' ? quotaColor(f) : null;
-  var h = '<div class="ring fit">' + ring(s, 6, f, color, ringText(s, F(v, num(it, 'decimals', 0)), v === null ? '' : (it.unit || ''))) + '<div class="lab">' + esc(it.label) + '</div>';
+  var h = '<div class="ring fit">' + ring(s, 6, f, color, ringText(s, F(v === null ? null : v / num(it, 'divide', 1), num(it, 'decimals', 0)), v === null ? '' : (it.unit || ''))) + '<div class="lab">' + esc(it.label) + '</div>';
   if (it.sub) { var sv = V(it.sub); if (sv !== null) h += '<div class="sub">' + F(sv, num(it, 'sub_decimals', 0)) + esc(it.sub_unit === undefined ? '°' : it.sub_unit) + '</div>'; }
   return h + '</div>';
 }
-function bar(f, cls, markAt) {
-  return '<div class="bar' + (cls ? ' ' + cls : '') + '"><i style="width:' + (clamp(f) * 100).toFixed(1) + '%"></i>' +
+// solid: one colour for the fill (a countdown bar's quota colour) instead of the gradient
+function bar(f, cls, markAt, solid) {
+  return '<div class="bar' + (cls ? ' ' + cls : '') + '"><i style="width:' + (clamp(f) * 100).toFixed(1) + '%' + (solid ? ';background:' + solid : '') + '"></i>' +
     (markAt === null || markAt === undefined ? '' : '<span class="mark" style="left:' + (clamp(markAt) * 100).toFixed(1) + '%"></span>') + '</div>';
 }
-// A 24 h line chart of vals (NaN = no value), scaled to 0..hi.
-function chart(vals, hi) {
-  var W = 300, H = 70, n = vals.length, d = '', a = '', open = false, lastX = 0;
-  for (var k = 0; k < n; k++) {
-    var v = vals[k], x = (W * k / Math.max(1, n - 1)).toFixed(1);
-    if (isNaN(v)) { if (open) { a += 'L' + lastX + ' ' + H + 'Z'; open = false; } continue; }
-    var y = (H - clamp(v / hi) * (H - 4)).toFixed(1);
-    if (!open) { d += 'M' + x + ' ' + y; a += 'M' + x + ' ' + H + 'L' + x + ' ' + y; open = true; } else { d += 'L' + x + ' ' + y; a += 'L' + x + ' ' + y; }
-    lastX = x;
+// The usage chart, as the panel draws it (after TokenMaster): a dotted grid; token rate as a faint violet area
+// under a grey line and cumulative tokens in blue, each scaled so its peak sits at 80 % of the height; quota
+// left in green on 0-100 %, broken at gaps and where the quota was refilled.
+function usageChart(quota, rate) {
+  var W = 300, H = 80, out = '', k, x, y, i;
+  for (i = 0; i <= 5; i++) out += '<line x1="0" x2="' + W + '" y1="' + (H * i / 5).toFixed(1) + '" y2="' + (H * i / 5).toFixed(1) + '" class="cg"/>';
+  for (i = 0; i <= 6; i++) out += '<line y1="0" y2="' + H + '" x1="' + (W * i / 6).toFixed(1) + '" x2="' + (W * i / 6).toFixed(1) + '" class="cg"/>';
+  if (rate) {
+    var peak = Math.max.apply(null, rate.concat([1])), total = 0, line = '', cum = '', n = rate.length;
+    for (k = 0; k < n; k++) {
+      x = (W * k / Math.max(1, n - 1)).toFixed(1);
+      y = (H - clamp(rate[k] / (peak / 0.8)) * H).toFixed(1);
+      line += (k ? 'L' : 'M') + x + ' ' + y;
+      total += rate[k];
+    }
+    var run = 0;
+    for (k = 0; k < n; k++) {
+      run += rate[k];
+      cum += (k ? 'L' : 'M') + (W * k / Math.max(1, n - 1)).toFixed(1) + ' ' + (H - clamp(run / (Math.max(1, total) / 0.8)) * H).toFixed(1);
+    }
+    out += '<path d="' + line + 'L' + W + ' ' + H + 'L0 ' + H + 'Z" fill="rgba(158,149,207,.18)"/>' +
+      '<path d="' + line + '" fill="none" stroke="rgba(142,153,169,.6)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>' +
+      '<path d="' + cum + '" fill="none" stroke="#5CAFE8" stroke-width="1.6" vector-effect="non-scaling-stroke"/>';
   }
-  if (open) a += 'L' + lastX + ' ' + H + 'Z';
-  var id = 'c' + (gid++);
-  return '<svg class="chart" width="100%" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
-    '<defs><linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5B8CFF" stop-opacity=".45"/><stop offset="1" stop-color="#5B8CFF" stop-opacity="0"/></linearGradient></defs>' +
-    '<path d="' + a + '" fill="url(#' + id + ')"/><path d="' + d + '" fill="none" stroke="#5B8CFF" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>';
+  if (quota) {
+    var d = '', last = null, open = false, m = quota.length;
+    for (k = 0; k < m; k++) {
+      var v = quota[k];
+      if (v === null) { open = false; last = null; continue; }
+      if (last !== null && v - last > 2) open = false;
+      d += (open ? 'L' : 'M') + (W * k / Math.max(1, m - 1)).toFixed(1) + ' ' + (H - clamp(v / 100) * (H - 4)).toFixed(1);
+      open = true; last = v;
+    }
+    out += '<path d="' + d + '" fill="none" stroke="#4BCD8F" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
+  }
+  return '<svg class="chart" width="100%" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' + out + '</svg>' +
+    '<div class="row small faint"><span>' + t('ago24') + '</span><span>' + t('ago12') + '</span><span>' + t('now') + '</span></div>';
 }
 
 // ---------------------------------------------------------------- page: agents
-function windowRow(label, left, timeLeft, reset, week) {
+// A countdown bar: its length is the share left, green (full) to red (empty); the mark is the time left.
+function windowRow(label, left, timeLeft, reset, weekday, empty, cls) {
   var info;
-  if (left === null) info = week ? t('nodata') : t('no5h');
+  if (left === null) info = empty;
   else {
-    info = t('used', F(100 - left));
-    if (reset !== null) { var rd = new Date(reset * 1000); info += t('resets', (week ? day(rd) + ' ' : '') + hm(rd)); }
+    info = t('left', F(left));
+    if (reset !== null) { var rd = new Date(reset * 1000); info += t('resets', (weekday ? day(rd) + ' ' : '') + hm(rd)); }
   }
-  return '<div class="row"><b class="dim">' + label + '</b><span class="small ' + (left === null ? 'faint' : 'dim') + '">' + info + '</span></div>' +
-    bar(left === null ? 0 : (100 - left) / 100, '', left !== null && timeLeft !== null ? 1 - timeLeft / 100 : null);
+  var f = left === null ? 0 : left / 100;
+  return '<div class="row"><b class="dim">' + esc(label) + '</b><span class="small ' + (left === null ? 'faint' : 'dim') + '">' + info + '</span></div>' +
+    bar(f, cls || '', left !== null && timeLeft !== null ? timeLeft / 100 : null, quotaColor(f));
 }
 function agentCard(a) {
-  var l7 = V(a.left7), h = '<div class="card"><div><span class="title">' + esc(a.name) + '</span><span class="org">' + esc(a.org) + '</span></div>';
-  h += '<div class="row" style="margin:6px 0 10px"><span class="dim">' + t('left7') + '</span><span class="big" style="color:' + (l7 === null ? '#8C90A6' : quotaColor(l7 / 100)) + '">' + (l7 === null ? '–' : F(l7) + '%') + '</span></div>';
-  h += windowRow(t('h5'), V(a.left5), V(a.window5), V(a.reset5), false);
-  h += windowRow(t('d7'), l7, V(a.week_left), V(a.reset7), true);
-  var ch = a.chart || {}, vals = null, hi = 100, peak = '';
-  var s = ch.series && series && series.data && series.data[ch.series];
-  if (s && s.filter(function (x) { return x !== null; }).length >= 2) vals = s.map(function (x) { return x === null ? NaN : (ch.invert ? 100 - x : x); });
-  else if (ch.usage && state && state.usage && state.usage[ch.usage] && state.usage[ch.usage].rate24h) {
-    var r = state.usage[ch.usage].rate24h;
-    if (r.some(function (x) { return x > 0; })) { vals = r; hi = Math.max.apply(null, r.concat([1])); peak = t('peak') + tok(hi); }
+  var l7 = V(a.left7);
+  var h = '<div class="card"><div class="row" style="align-items:center;-webkit-align-items:center;margin-bottom:8px"><span><span class="title">' + esc(a.name) + '</span><span class="org">' + esc(a.org) + '</span></span>' +
+    '<span class="big" style="color:' + (l7 === null ? '#8C90A6' : quotaColor(l7 / 100)) + '">' + (l7 === null ? '–' : F(l7) + '%') + '</span></div>';
+  h += windowRow(t('h5'), V(a.left5), V(a.window5), V(a.reset5), false, t('no5h'));
+  h += windowRow(t('d7'), l7, V(a.week_left), V(a.reset7), true, t('nodata'), 'thick');
+  if (a.extra && a.extra.left) {
+    var xr = V(a.extra.reset), hours = num(a.extra, 'hours', 168), tl = null;
+    if (xr !== null) tl = clamp((xr - Date.now() / 1000) / (hours * 3600)) * 100;
+    h += windowRow(a.extra.label || '', V(a.extra.left), tl, xr, true, t('nodata'));
   }
-  h += '<div class="row small faint"><span>' + esc(ch.title || '') + '</span><span>' + peak + '</span></div>';
-  h += vals ? chart(vals, hi) : '<div class="small faint" style="height:70px;line-height:70px;text-align:center">' + (ch.series || ch.usage ? t('collecting') : '') + '</div>';
+  var ch = a.chart || {}, quota = null, rate = null, head = '', right = '';
+  var s = ch.series && series && series.data && series.data[ch.series];
+  if (s && s.filter(function (x) { return x !== null; }).length >= 2) {
+    quota = ch.invert ? s.map(function (x) { return x === null ? null : 100 - x; }) : s;
+    var used = 0, prev = null;
+    quota.forEach(function (v) { if (v !== null) { if (prev !== null && v < prev) used += prev - v; prev = v; } });
+    head = '<span style="color:#4BCD8F;font-weight:600">' + t('used24', F(used)) + '</span>';
+  } else if (ch.title) head = '<span>' + esc(ch.title) + '</span>';
+  if (ch.usage && state && state.usage && state.usage[ch.usage] && state.usage[ch.usage].rate24h) {
+    var r = state.usage[ch.usage].rate24h;
+    if (r.some(function (x) { return x > 0; })) {
+      rate = r;
+      var sum = 0; r.forEach(function (x) { sum += x; });
+      right = '<span style="color:#5CAFE8;font-weight:600">' + (ch.usage_label ? esc(ch.usage_label).replace('{0}', tok(sum)) : t('tokens24', tok(sum))) + '</span>';
+    }
+  }
+  h += '<div class="row small" style="margin-top:8px">' + (head || '<span></span>') + right + '</div>';
+  h += quota || rate ? usageChart(quota, rate) : '<div class="small faint" style="height:80px;line-height:80px;text-align:center">' + (ch.series || ch.usage ? t('collecting') : '') + '</div>';
   return h + '</div>';
 }
 function footer(f) {
-  var h = '<div class="card wide"><div class="small faint">' + esc(f.title) + '</div><div style="margin-top:4px">';
+  var h = '<div class="card wide">' + (f.title ? '<div class="small faint" style="margin-bottom:4px">' + esc(f.title) + '</div>' : '') + '<div class="segs">';
   function seg(l, v) { h += '<span class="seg"><span class="dim">' + esc(l) + '</span><b>' + v + '</b></span>'; }
   if (f.usage) {
     var T = function (k) { return tok(V('usage:' + f.usage + '.' + k)); };
@@ -232,7 +281,7 @@ function footer(f) {
 }
 function devicesCard(devs) {
   return devs.map(function (d) {
-    return '<div class="card"><span class="title">' + esc(d.name) + '</span><span class="org">' + esc(d.sub) + '</span><div class="rings">' +
+    return '<div class="card"><span class="title">' + esc(d.name) + '</span>' + (d.sub ? '<span class="org">' + esc(d.sub) + '</span>' : '') + '<div class="rings">' +
       (d.rings || []).map(function (r) { return ringItem(r, 64); }).join('') + '</div></div>';
   }).join('');
 }
