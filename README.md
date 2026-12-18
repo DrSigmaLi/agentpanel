@@ -10,14 +10,19 @@ and its tray icon shows whether everything is running.
 
 *The screenshot is drawn from `examples/demo_state.json` with `config.example.json`.*
 
-- **Light.** The whole panel, sensors included, costs about 10–13 % of one CPU core and under 250 MB of
-  memory. Fans are redrawn 30 times a second and everything else 10 times a second; disk SMART data is read every
-  30 s, and disk activity comes from Windows' performance counters.
+- **Light.** Measured on one machine (2026-12-18, 30 s per page, the machine otherwise half busy): the
+  whole panel, sensors and token-usage scanning included, costs about 17 % of one CPU core on the
+  columns or agents page and 3 % on a corners page, and about 390–440 MB of memory. Fans are redrawn
+  30 times a second, the rest of a full page 10 times a second, a corners page once a second; disk SMART
+  data is read every 30 s, and disk activity comes from Windows' performance counters. The first
+  token-usage scan of a large log history reads all of it once (67 GB in 145 s on that machine).
 - **No build step.** Three C# files are compiled by PowerShell's `Add-Type` on first start and cached, so no
   .NET SDK is needed.
 - **Laid out in JSON.** Columns, gauges, bars and the sensors behind them are set in one configuration file.
 - **Looks after itself.** A tray controller keeps the renderer on the bar screen. The panel follows the
   screen when Windows rearranges displays, and hides when the screen is gone.
+- **No bar screen needed.** [Desktop mode](#desktop-mode) puts small cards in the corners of any screen,
+  and the [phone page](#phone-page) shows the pages on a phone or tablet.
 
 ## Requirements
 
@@ -32,7 +37,7 @@ and its tray icon shows whether everything is running.
 In an elevated PowerShell 7, inside the cloned folder:
 
 ```powershell
-./get_dependencies.ps1   # LibreHardwareMonitorLib and SkiaSharp from nuget.org
+./get_dependencies.ps1   # LibreHardwareMonitorLib, SkiaSharp and WebView2 from nuget.org
 ./install.ps1            # copies config.example.json to ~/.config/agentpanel/config.json if there is none,
                          # registers the two scheduled tasks and starts them
 ```
@@ -50,6 +55,133 @@ Invoke-RestMethod http://127.0.0.1:8830/api/sensors | Format-Table id, hardware,
 
 To remove the panel, run `./uninstall.ps1` (elevated). It stops the panel and removes the tasks; it deletes no files.
 
+## Wallpaper Engine on the bar screen
+
+A corners page shows the bar screen's own wallpaper. Wallpaper Engine keeps playing it while a full-screen
+page covers it: its "pause while another application is maximized / fullscreen" does not count the panel,
+and its command line pauses only all monitors at once. With a `wallpaper_engine` entry the panel instead
+closes the wallpaper on that one monitor while a full-screen page shows, and opens it again for a corners
+page, when the panel is paused or switched off, and if the renderer stops:
+
+```json
+"wallpaper_engine": { "exe": "…\\wallpaper_engine\\wallpaper64.exe", "monitor": 2, "playlist": "BarScreen" }
+```
+
+- `monitor` is Wallpaper Engine's monitor index, counted from 0 (`MonitorN` in its `config.json`).
+- `playlist` is the name of a saved playlist, or give `file` (a wallpaper's `project.json` or media file).
+  **The name must be ASCII**: the command line loses other characters, and an `openPlaylist` with a
+  Chinese name opens nothing (exit code 5). The panel ignores a non-ASCII entry and logs why.
+- Closing a wallpaper also frees its video memory; going back to a corners page takes a second or two
+  while the playlist loads again.
+- Nothing is sent while Wallpaper Engine is not running (a command would start it). If it restarts, it
+  loads its saved wallpapers, and the panel closes the bar screen's one again within 30 s.
+- Stopping the display task by hand (not from the tray) leaves the wallpaper closed until the next
+  corners page.
+
+## Settings page
+
+A left click on the tray icon, or **Open settings** in its menu, opens the settings in a window of their own
+(WebView2, which Windows 11 includes; `get_dependencies.ps1` fetches the three DLLs that host it). One window
+at a time; it comes back at the size and place it was closed at. Without those DLLs the same page opens in
+the default browser, at <http://127.0.0.1:8830/settings>. Pick a page in the tabs; the
+preview shows it as the panel would draw it, from live data, including edits not yet applied. Click an
+area of the preview to choose what it shows: a corner's kind (clock, quota rings, device rings, empty),
+a column's kind, and the values in it, each with a picker of every value the data service has and its
+current reading. **Apply to screen** saves the configuration (the previous file is kept as
+`config.json.bak`); the panel restarts with it within a few seconds, and the tray reloads the pages and
+hotkeys. The gear holds the language, the next-page hotkey, usage scanning and the recorded values.
+
+The page writes only through the data service on `127.0.0.1`, and the service accepts a change only
+with its own request header and from its own origin, so another web page in the browser cannot change
+the configuration.
+
+## Desktop mode
+
+Small cards on an ordinary screen, the main one by default: each like a corner area of a `corners` page
+(quota rings, device rings, a clock), on a dark rounded card, above other windows. Clicks pass through
+them, and a card under the mouse fades almost out so what lies below can be read. They keep clear of the
+taskbar, follow the screen's scaling (150 % draws them 1.5 times as large), and hide while a full-screen
+window (a game, a video) is in front on that screen. A red dot on a card means the data is stale. Without
+a bar screen only these cards are drawn.
+
+Three arrangements (`arrange`):
+
+| `arrange` | Where the cards go |
+|---|---|
+| `corners` | each in its `corner`; cards sharing a corner stack inward; a card without one takes the next free corner |
+| `group` | all together at `group.at`, stacked `group.direction` (`vertical` or `horizontal`), in list order |
+| `free` | each at its anchor `at` plus `x`, `y`: the distance in px from that anchor's edges (for a centre anchor, the shift from the centre) |
+
+An anchor is a corner (`top_left` …), the middle of an edge (`top`, `left`, `right`, `bottom`) or `center`.
+Positions are kept relative to an anchor, so they hold when the resolution changes.
+
+The easiest way to set them is the **Desktop** tab of the [settings page](#settings-page): pick the screen
+and an arrangement, then drag the cards on a scaled picture of that screen. In `corners` a card drops into
+the nearest corner, in `group` the whole group moves to the nearest anchor, in `free` a card stays where it
+is dropped and snaps to the edges. Switching to `free` keeps every card where it was. **Apply to desktop**
+saves; the cards move within a few seconds.
+
+```json
+"desktop": {
+  "enabled": true,
+  "screen": "primary",
+  "hotkey": "Ctrl+Alt+9",
+  "arrange": "group",
+  "group": { "at": "bottom_right", "direction": "vertical" },
+  "cards": [
+    { "type": "rings", "title": "Agents · 7-day left", "items": [ { "label": "Codex", "value": "ext:910", "unit": "%", "style": "quota" } ] },
+    { "type": "rings", "title": "This PC", "items": [ { "label": "CPU", "value": "lhm:/amdcpu/0/load/0", "unit": "%" } ] },
+    { "type": "clock" }
+  ]
+}
+```
+
+| Key | Default | |
+|---|---|---|
+| `screen` | `"primary"` | `"primary"`, a number (1 = the first screen Windows lists), or a device name such as `"\\\\.\\DISPLAY2"` |
+| `cards` | — | `type` (`rings`, `clock`, `empty`), `title`, `items` as in a corner area (see [Pages](#pages)), plus `corner` or `at`, `x`, `y` |
+| `areas`, `page` | — | the older form, still read when there are no `cards`: a `corners` page's `areas`, or those of the `corners` page `page` names, each card in its corner |
+| `arrange` | `"corners"` | `corners`, `group` or `free` |
+| `group` | `bottom_right`, `vertical` | `at` and `direction` for `group` |
+| `hotkey` | none | hides and shows the cards for a while; which screen, or none, is chosen in the tray's **Display mode** |
+| `hide_when_fullscreen` | `true` | |
+| `backdrop` | `true` | `false`: no card, only the drop shadow (for a plain wallpaper) |
+| `scale` | `0` | `0`: the screen's own scaling; else a factor such as `1.25` |
+| `margin`, `gap` | `12`, `8` | distance from the screen's edges and between stacked cards, in px before scaling |
+
+The top corners sit over the title bars of maximised windows, so the bottom corners are usually the
+better choice.
+
+## Phone page
+
+No bar screen? Any phone or tablet on the same network can show the panel's pages in its browser,
+laid out for its screen: the agent cards, the hardware columns and the corner rings, refreshed every
+2 seconds. Swipe or tap the tabs to change page; tap the clock for full screen.
+
+1. In the tray menu choose **Display mode → Phone or tablet…** (or the **Phone** tab of the settings) and turn
+   it on. The data service saves `remote.enabled`, starts listening on `remote.port` (8831) and adds an inbound
+   firewall rule, **Agent Panel phone page**: TCP on that port, Private network profile only, from the local
+   subnet only. It runs elevated, so there is no UAC prompt. Turning it off closes both again.
+2. Scan the QR code the tab shows with the phone's camera. It opens `http://<this PC>:8831/m#k=...`; the device
+   keeps the access key, and the address alone works from then on. The tab warns when Windows calls the
+   network Public (the port stays closed there).
+
+`remote.pages` lists the page ids to show, in order; leave it empty for every enabled page. `install.ps1` adds
+or removes the firewall rule to match `remote.enabled` as well.
+
+What the device can reach: the page and its data (`/m/api/layout`, `/state`, `/series`), read-only.
+Every data request must carry the access key, a random key made on first start and kept in
+`remote_key.txt` in the log folder; delete that file and restart the service to replace it (every
+device then needs the new link). The settings page, the configuration and every request that changes
+something stay on `127.0.0.1`. The layout a device receives has only `language`, `columns` and the
+chosen `pages`: no paths, task names or other settings. The traffic is plain HTTP, so anyone on the
+same network can read the values in transit; keep it to a network you trust.
+
+Keeping the screen on: browsers allow it only over HTTPS, so set the device's own auto-lock to never,
+or show the page in a kiosk browser (for Android, e.g. FreeKiosk or Fully Kiosk Browser). `?refresh=5`
+polls every 5 s; `?rotate=30` moves to the next page every 30 s; `?page=hardware` opens that page. The
+page needs iOS 10.3 / Android Chrome 57 or later for its full layout; older browsers get a simpler one.
+
 ## The tray icon
 
 Windows 11 puts a new tray icon in the overflow area (the `^` button). To keep it on the taskbar, open
@@ -60,18 +192,43 @@ Windows 11 puts a new tray icon in the overflow area (the `^` button). To keep i
 | green | running |
 | amber | the renderer is starting, or the data service is not elevated (no temperatures) |
 | red | the data service has not answered for 5 s |
-| grey | paused, or switched to the alternate panel program |
+| grey | paused |
 
-The menu has these items:
-- pause or resume the display;
-- restart the renderer;
-- restart the data service (UAC);
-- **Preview snapshot**, which saves the current frame as a PNG and opens it (also on double-click);
-- open the log folder;
-- switch to another panel program and back, when `alternate` is configured (UAC);
-- exit until the next sign-in.
+A left click opens the settings. The right-click menu, most used first:
 
-Set `"language": "zh-CN"` for a Chinese menu.
+```
+● Running                          the state, in words
+──────────────
+Open settings
+Page                     ▸         when there is more than one page; ticked: the one shown
+Display mode             ▸         where the panel shows, below
+Pause display
+──────────────
+Troubleshoot             ▸         Restart the panel · Restart the data service (admin) ·
+                                   Save the current frame · Open the log folder
+──────────────
+Quit Agent Panel                   until the next sign-in
+```
+
+**Display mode** chooses where the panel shows; the three can be on together:
+
+```
+Full-screen panel     ● Screen 1 · 2560×1440   ○ Screen 2 · 1920×480   ○ … · main   ○ Off
+Desktop cards         ○ Screen 1 · 2560×1440   ○ Screen 2 · 1920×480   ● … · main   ○ Off
+Other devices         Phone or tablet…         opens the Phone tab of the settings: on/off and a QR code
+```
+
+The full-screen panel covers the screen it is given: a 1920×480 screen exactly, any other scaled to fit and
+centred, black around it (`"panel": { "screen": n }`; `"auto"`, the default, takes the 1920×480 screen; `"off"`
+none). The desktop cards go to the chosen screen (`desktop.screen`, `desktop.enabled`). A choice is saved in the
+configuration and the panel follows within a few seconds.
+
+**Language.** Everything the panel writes itself (the tray menu, the settings window, the panel and desktop
+cards, the phone page) is in English or Chinese, dates included ("Friday · 18 Dec" / "周五 · 12月18日").
+`"language"`: `"auto"` (the default) follows Windows' display language, and on a phone or tablet that
+device's own; `"en"` or `"zh-CN"` fix it. A change, in the settings (gear → Language) or in the file, takes
+effect at once: the menu is rebuilt and the panel restarts in a few seconds. Titles and labels you write in
+the configuration are shown as written.
 
 ## Configuration
 
@@ -81,7 +238,7 @@ A path starting with `~/` is under your home folder; a relative path is relative
 | Key | Default | Meaning |
 |---|---|---|
 | `port` | `8830` | the data service listens on `127.0.0.1:<port>` |
-| `language` | `"en"` | tray menu language: `"en"` or `"zh-CN"` |
+| `language` | `"auto"` | `"auto"` (Windows' display language), `"en"` or `"zh-CN"`: menu, settings, panel and phone page |
 | `paths.lhm` | `~/.local/share/agentpanel/lhm` | LibreHardwareMonitor DLLs |
 | `paths.skia` | `~/.local/share/agentpanel/skia` | SkiaSharp DLLs |
 | `paths.build` | `~/.local/share/agentpanel/build` | compiled C# cache |
@@ -93,7 +250,12 @@ A path starting with `~/` is under your home folder; a relative path is relative
 | `external.value_prefix` | `ValueRaw` | external value `n` is the registry value `<prefix><n>` |
 | `disks.min_size_gb` | `100` | smaller disks are not shown |
 | `disks.labels` | `{}` | volume label → name shown, e.g. `{ "WD_BLACK_4TB": "Games" }` |
-| `alternate` | `null` | another panel program the tray can switch to: `{ "name": "InfoPanel", "process": "InfoPanel", "tasks": ["InfoPanel"] }`. Its scheduled tasks are enabled and started when switching to it, stopped and disabled when switching back |
+| `usage.enabled` | `false` | count token usage from the coding agents' local session logs; providers `claude`, `codex`, `antigravity`, for a chart's or footer's `usage` |
+| `usage.codex` | `~/.codex/sessions` | Codex session logs (`token_count` events) |
+| `usage.claude` | `["~/.claude/projects"]` | Claude Code project logs; several folders for several logins, counted as one provider |
+| `usage.antigravity` | `~/.gemini/antigravity/conversations` | Antigravity's per-conversation SQLite databases, read through Windows' own `winsqlite3.dll`. Their format is not documented: the usage is read from each model response's step metadata, and an Antigravity update may change it |
+| `usage.claude_sessions`, `usage.claude_accounts` | none | Claude per login. Claude Code's logs do not say which login made a call, but the Claude desktop app files each session under `<claude_sessions>\<account>\<organization>\local_*.json` (on Windows `~/AppData/Local/Claude-Data/<package>/claude-code-sessions`), and that file's `cliSessionId` is the log's `sessionId`. `claude_accounts`, `{ "<provider>": "<organization folder name>" }`, makes each such organization a provider of its own, still counted in `claude` too. Sessions not started from the desktop app count only in `claude` |
+| `usage.days` | `31` | days of usage kept |
 | `columns` | see the example | the layout, left to right |
 
 ### Values
@@ -138,6 +300,44 @@ with that RPM.
 **`clock_storage`** (298 px) shows the weekday, date and time, and below them one row per disk: used
 space, temperature, and read and write activity.
 
+### Pages
+
+With a `pages` list the bar screen can show several pages, switched with global hotkeys or from the
+tray menu's **Page** submenu. Without it there is one page: the columns.
+
+```json
+"next_page_hotkey": "Ctrl+Alt+0",
+"pages": [
+  { "id": "hardware",  "title": "Hardware",  "hotkey": "Ctrl+Alt+2", "layout": "columns" },
+  { "id": "wallpaper", "title": "Wallpaper", "hotkey": "Ctrl+Alt+3", "layout": "corners",
+    "areas": {
+      "top_right":    { "type": "clock" },
+      "bottom_left":  { "type": "rings", "title": "Agents", "items": [ { "label": "Claude", "value": "ext:940", "unit": "%", "style": "quota" } ] },
+      "bottom_right": { "type": "rings", "title": "PC", "items": [ { "label": "CPU", "value": "lhm:/amdcpu/0/load/0", "unit": "%", "sub": "lhm:/amdcpu/0/temperature/2" } ] } } }
+]
+```
+
+| Page key | Meaning |
+|---|---|
+| `id`, `title` | the page's name in `page.txt` and its name in the menu and on the screen |
+| `hotkey` | a global hotkey that shows the page, e.g. `"Ctrl+Alt+2"` (modifiers `Ctrl`, `Alt`, `Shift`, `Win`) |
+| `layout` | `"columns"`: the full-screen panel of `columns`. `"corners"`: the panel steps aside so the desktop wallpaper shows (for example a Wallpaper Engine wallpaper), and up to four small transparent areas sit in the screen's corners |
+| `enabled` | `false` leaves the page out |
+| `areas` | for `corners`: `top_left`, `top_right`, `bottom_left`, `bottom_right`, each `{ "type": "empty" }`, `{ "type": "clock" }` or `{ "type": "rings", "title", "items" }` with up to four rings (`label`, `value`, `unit`, `decimals`, `min`, `max`, `style: "quota"`, and `sub`: a temperature added to the label) |
+
+**`"layout": "agents"`** shows coding agents' quotas the way [TokenMaster](https://github.com/DrSigmaLi/token-master)
+does, plus a compact device column:
+
+| Key | Meaning |
+|---|---|
+| `agents` | up to four cards: `name`, `org`, and sources `left7` (7-day quota left, %), `week_left` (time left in the week, %), `reset7` (Unix s), `left5`, `window5`, `reset5` (the same for a 5-hour window). Each window is a countdown bar: its length is the share of the quota **left**, coloured green (full) through amber to red (empty), with a white mark at the share of the window's time left. `extra`: `{ "label", "left", "reset", "hours" }` adds a third bar for a quota of its own, e.g. Claude's separate Fable limit (`hours`: its window, default 168). `chart`: `{ "series": "<source>", "usage": "<provider>", "usage_label" }` (provider `claude`, `codex` or `antigravity`) draws the last 24 h the way TokenMaster does, on one plot over a dotted grid: the `record`ed quota source in green on 0–100 % (broken where the quota was refilled), and the provider's token rate (a faint area) and cumulative tokens (blue), each scaled so its peak sits at 80 %. The header gives the quota used in the 24 h and the tokens (`usage_label`, `{0}` for the count, replaces the default text) |
+| `footers` | under the cards, spanning cards `from`..`to`: `{ "usage": "claude", "detail": true }` shows tokens today / 7 days / 30 days (and today's input, output, cache read); or `items`, a row of values |
+| `devices` | up to three, each a `name`, a `sub` line and up to four `rings` (as corner rings; `sub_unit` follows the `sub` value) |
+
+`next_page_hotkey` shows the next page. The page shown is kept in `page.txt` in the log folder, so a
+restart comes back to it; writing a page id into that file switches the page as well. A hotkey that
+another program already holds is skipped and noted in `display.log`.
+
 ## External values
 
 Anything that can write to the registry can put a number on the panel. With the default
@@ -174,11 +374,14 @@ tray controller   agentpanel_display.ps1 -Watch + src/AgentPanelControl.cs   sch
                   tray icon and menu; starts the renderer once the service answers, restarts it if it exits
 renderer          agentpanel_display.ps1 + src/AgentPanelRenderer.cs
                   polls the service every second, draws into a borderless window on the 1920×480 screen
+                  and the desktop cards
+settings window   agentpanel_display.ps1 -Settings + src/AgentPanelSettings.cs   started from the tray
+                  the service's /settings page in a WebView2 window of its own
 ```
 
 Each C# file is compiled once per content and PowerShell version, into `paths.build`. Logs are in
-`paths.logs`: `service.log`, `display.log` (controller), `renderer.log`, and the logs of the two
-elevated helpers `restart_service.ps1` and `switch_panel.ps1`. `tools/measure_load.ps1` measures the
+`paths.logs`: `service.log`, `display.log` (controller and settings window), `renderer.log`, and the log
+of the elevated helper `restart_service.ps1`. `tools/measure_load.ps1` measures the
 panel's CPU, memory and GPU use, or another program's with `-Process <name>`.
 
 ## Troubleshooting
@@ -194,5 +397,6 @@ panel's CPU, memory and GPU use, or another program's with `-Process <name>`.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). `get_dependencies.ps1` downloads LibreHardwareMonitorLib (MPL-2.0) and SkiaSharp
-(MIT) from nuget.org; neither is included in this repository.
+MIT, see [LICENSE](LICENSE). `get_dependencies.ps1` downloads LibreHardwareMonitorLib (MPL-2.0), SkiaSharp
+(MIT) and Microsoft.Web.WebView2 (Microsoft's own licence, which allows redistribution) from nuget.org; none of
+them is included in this repository.

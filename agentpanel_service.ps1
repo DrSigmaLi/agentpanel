@@ -9,7 +9,11 @@
                              by default HWiNFO's Gadget output, HKCU\SOFTWARE\HWiNFO64\VSB ValueRaw<index>
                       disks  [ { label, id } ]  one row per physical disk with a drive letter and at least
                              disks.min_size_gb, looked up again every 5 minutes
+                      usage  token usage from the local Codex, Claude Code and Antigravity logs, when usage.enabled
   GET /api/sensors  every sensor with its id, hardware, name, type and value: use it to write a layout
+  GET /api/series   the "record" sources, one value a minute for 24 h
+  GET /m            the phone page; with remote.enabled also on remote.port of every address, where its
+                    data needs the access key kept in <paths.logs>\remote_key.txt
 
   The per-second work runs in src\AgentPanelService.cs, compiled by Add-Type at start and cached under
   paths.build by the file's hash. This script loads it, looks up the disks every 5 minutes, and keeps
@@ -55,12 +59,37 @@ Get-ChildItem -LiteralPath $cfg.paths.lhm -Filter *.dll | ForEach-Object { Add-T
 $refs = @($lhmDll, 'System.Net.HttpListener', 'System.Net.Primitives', 'System.Net.WebHeaderCollection',
           'System.Collections.Specialized', 'System.Diagnostics.PerformanceCounter', 'System.ComponentModel.Primitives',
           'Microsoft.Win32.Registry', 'System.Collections', 'System.Linq', 'System.Threading', 'System.Threading.Thread',
-          'System.Diagnostics.Process', 'System.Private.CoreLib')
+          'System.Diagnostics.Process', 'System.Text.Json', 'System.Memory', 'System.Private.CoreLib',
+          'System.Net.NetworkInformation', 'System.Net.Sockets', 'System.Security.Cryptography', 'System.Text.Encodings.Web',
+          'System.Runtime.InteropServices')
 $null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelService.cs') 'AgentPanelService' $refs $cfg.paths.build
 $skip = @($cfg.sensors.skip_hardware) -join ','
 Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated, $Log, $skip))
 [AgentPanelService.Service]::SetExternal([string]$cfg.external.registry_key, [string]$cfg.external.value_prefix)
 [AgentPanelService.Service]::StorageSeconds = [int]$cfg.sensors.storage_seconds
+
+[AgentPanelService.Service]::SetPaths($cfg.file, $LogDir, (Join-Path $PSScriptRoot 'web'))
+
+# ------------------------------------------------------------------ token usage and minute series
+$cfgDir = Split-Path -Parent $cfg.file
+if ($cfg.usage.enabled) {
+    $codex = Expand-PanelPath ([string]$cfg.usage.codex) $cfgDir
+    $claude = @($cfg.usage.claude | Where-Object { $_ } | ForEach-Object { Expand-PanelPath ([string]$_) $cfgDir }) -join ';'
+    $antigravity = Expand-PanelPath ([string]$cfg.usage.antigravity) $cfgDir
+    $sessions = if ($cfg.usage.claude_sessions) { Expand-PanelPath ([string]$cfg.usage.claude_sessions) $cfgDir } else { '' }
+    # claude_accounts: { "<provider>": "<organization id>" }, a hashtable or an object depending on the merge
+    $acc = $cfg.usage.claude_accounts
+    $pairs = if ($acc -is [Collections.IDictionary]) { @($acc.GetEnumerator() | ForEach-Object { @($_.Key, $_.Value) }) }
+             elseif ($acc) { @($acc.PSObject.Properties | ForEach-Object { @($_.Name, $_.Value) }) } else { @() }
+    $accounts = @(for ($i = 0; $i -lt $pairs.Count; $i += 2) { "$($pairs[$i])=$($pairs[$i + 1])" }) -join ';'
+    [AgentPanelService.Usage]::Start($cfg.paths.data, $codex, $claude, $antigravity, $sessions, $accounts, [int]$cfg.usage.days)
+    Write-PanelLog $Log "usage scanning on: codex $codex; claude $claude; antigravity $antigravity; claude logins $(@(for ($i = 0; $i -lt $pairs.Count; $i += 2) { $pairs[$i] }) -join ', ')"
+}
+$record = @($cfg.record | Where-Object { $_ }) -join ','
+if ($record) {
+    [AgentPanelService.Series]::Start($cfg.paths.data, $record)
+    Write-PanelLog $Log "recording every minute: $record"
+}
 
 # ------------------------------------------------------------------ disks
 $labels = $cfg.disks.labels
@@ -99,7 +128,18 @@ function Update-Disks {
 # ------------------------------------------------------------------ run
 $disks = Update-Disks
 Write-PanelLog $Log ('disks: ' + (($disks | ForEach-Object { "$($_.label)=$($_.id)" }) -join ', '))
+[AgentPanelService.Service]::SetMobilePages((@($cfg.remote.pages | Where-Object { $_ }) -join ','), [bool]$cfg.remote.enabled)
 [AgentPanelService.Service]::Start($Port)
+if ($cfg.remote.enabled) {
+    $remotePort = [int]$cfg.remote.port
+    if (-not $elevated) { Write-PanelLog $Log 'phone page not started: the service is not elevated' }
+    elseif ($remotePort -eq $Port) { Write-PanelLog $Log "phone page not started: remote.port $remotePort is the service port" }
+    else {
+        $key = [AgentPanelService.Service]::LoadKey((Join-Path $LogDir 'remote_key.txt'))
+        $err = [AgentPanelService.Service]::StartRemote($remotePort, $key)
+        if ($err) { Write-PanelLog $Log "phone page not started on port ${remotePort}: $err" }
+    }
+}
 while ($true) {
     Start-Sleep -Seconds 300
     try { $null = Update-Disks } catch { Write-PanelLog $Log "disk lookup failed: $($_.Exception.Message)" }

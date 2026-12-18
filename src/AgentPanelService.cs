@@ -6,8 +6,34 @@
 // and each sensor's id string are cached, not rebuilt every second. Disks (label, LibreHardwareMonitor
 // id) are looked up by the PowerShell host every 5 minutes and handed over with SetDisks.
 //
-//   GET /api/state    { "t", "elevated", "lhm": { id: value }, "ext": { index: value }, "disks": [ { label, id } ] }
+//   GET /api/state    { "t", "elevated", "lhm": { id: value }, "ext": { index: value }, "disks": [ { label, id } ],
+//                       "usage": { "claude": {...}, "codex": {...} } }   (usage: when scanning is on, see Usage)
 //   GET /api/sensors  [ { "id", "hardware", "name", "type", "value" } ]: every sensor, for writing a layout
+//   GET /api/series   { "step": 60, "end": unix s, "data": { source: [24 h of values, oldest first, null = none] } }
+//                     the sources of the configuration's "record", sampled once a minute (see Series)
+// The settings page (served from web\):
+//   GET  /settings            the page
+//   GET  /api/config          the configuration file as it is
+//   POST /api/config          replace it (JSON object; the previous file is kept as <file>.bak)
+//   POST /api/preview?page=id draw that page from the posted draft configuration: the renderer writes
+//                             preview.png in the log folder (it watches preview.request)
+//   GET  /api/preview.png, /api/preview.stamp   the drawing and its time (ms)
+// Requests that change something must carry "X-AgentPanel: 1" and, when the browser sends an Origin,
+// come from this service's own origin, so another web page cannot post to it from the browser.
+//   GET  /api/screens         the screens as the renderer last saw them (screens.json in the log folder),
+//                             for placing desktop cards: [ { number, name, primary, bounds, work, scale } ]
+// The phone page (served from web\mobile.html), on 127.0.0.1 and, when remote.enabled, on every
+// address of the machine at remote.port (a second listener that serves nothing else and only GET):
+//   GET /m                the page (no data in it)
+//   GET /m/api/layout     { "language", "columns", "pages" }: the pages it shows, read from the configuration
+//                         (only those keys: no paths, tasks or other settings leave the machine)
+//   GET /m/api/state, /m/api/series   as /api/state and /api/series
+//   GET /api/remote       (127.0.0.1 only) { "enabled", "configured", "port", "key", "addresses", "networks",
+//                         "elevated" }: what a device needs ("enabled": listening; "configured": remote.enabled is
+//                         set; "networks": each connected network and whether Windows calls it Private or Public)
+//   POST /api/remote      { "enabled": bool }: save remote.enabled and open or close the listener and the firewall
+//                         rule at once (see SetRemote)
+// On the remote listener every /m/api request must carry the access key in the header "X-AgentPanel-Key".
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -198,6 +224,7 @@ namespace AgentPanelService
             }
             sb.Append("},\"ext\":{");
             first = true;
+            var extNow = new Dictionary<string, double>();
             using (var key = extPath.Length > 0 ? extRoot.OpenSubKey(extPath) : null)
             {
                 if (key != null)
@@ -209,17 +236,30 @@ namespace AgentPanelService
                         // HWiNFO may write a thousands separator ("1,376")
                         var raw = Convert.ToString(key.GetValue(name), Inv)?.Replace(",", "") ?? "";
                         if (!double.TryParse(raw, NumberStyles.Float, Inv, out var d)) continue;
+                        extNow[idx] = d;
                         if (!first) sb.Append(','); first = false;
                         Str(sb, idx); sb.Append(':'); sb.Append(d.ToString("R", Inv));
                     }
             }
-            sb.Append("},\"disks\":").Append(disksJson).Append('}');
+            sb.Append("},\"disks\":").Append(disksJson);
+            if (Usage.Enabled) sb.Append(",\"usage\":").Append(Usage.Json);
+            sb.Append('}');
             stateJson = Encoding.UTF8.GetBytes(sb.ToString());
+            Series.Offer(LhmValue, extNow);
 
             samples++;
             if (samples == 30)
                 Log("update cost over the first 30 samples, total ms (wall / thread CPU): " +
                     string.Join(", ", costMs.Select(kv => kv.Key + " " + kv.Value.ToString("F0", Inv) + " / " + cpuMs[kv.Key].ToString("F0", Inv))));
+        }
+
+        // The current value of one LibreHardwareMonitor sensor, by id (for Series, once a minute).
+        static double? LhmValue(string id)
+        {
+            lock (sensorLock)
+                foreach (var (s, sid, _) in sensors)
+                    if (sid == id) { var v = s.Value; return v.HasValue && !float.IsNaN(v.Value) ? v.Value : (double?)null; }
+            return null;
         }
 
         static byte[] SensorsJson()
@@ -254,20 +294,367 @@ namespace AgentPanelService
             r.OutputStream.Close();
         }
 
+        // ------------------------------------------------------------------ settings page support
+        static string configPath = "", logsDir = "", webDir = "";
+        static int servicePort;
+        public static void SetPaths(string config, string logs, string web) { configPath = config ?? ""; logsDir = logs ?? ""; webDir = web ?? ""; }
+
+        static bool MayChange(HttpListenerRequest q)
+        {
+            if (q.Headers["X-AgentPanel"] != "1") return false;
+            var origin = q.Headers["Origin"];
+            return string.IsNullOrEmpty(origin) || origin == "http://127.0.0.1:" + servicePort.ToString(Inv);
+        }
+
+        static string Body(HttpListenerRequest q)
+        {
+            if (q.ContentLength64 > 2_000_000) throw new InvalidDataException("too large");
+            using var r = new StreamReader(q.InputStream, Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+
+        // A configuration must be one JSON object (comments and trailing commas allowed, as when read).
+        static void CheckConfig(string text)
+        {
+            var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            using var doc = System.Text.Json.JsonDocument.Parse(text, opts);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) throw new InvalidDataException("not a JSON object");
+        }
+
+        static void WriteAtomic(string path, string text)
+        {
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);   // UTF-8 without a byte order mark
+            File.Move(tmp, path, true);
+        }
+
         static void Handle(HttpListenerContext ctx)
         {
             const string Json = "application/json; charset=utf-8";
-            switch (ctx.Request.Url.AbsolutePath)
+            var q = ctx.Request;
+            string path = q.Url.AbsolutePath;
+            bool post = q.HttpMethod == "POST";
+            if (post && !MayChange(q)) { Send(ctx, 403, "text/plain", Encoding.UTF8.GetBytes("forbidden")); return; }
+            switch (path)
             {
                 case "/api/state": Send(ctx, 200, Json, stateJson); break;
                 case "/api/sensors": Send(ctx, 200, Json, SensorsJson()); break;
+                case "/api/series": Send(ctx, 200, Json, Series.Json()); break;
+                case "/m": case "/m/": case "/m/api/layout": case "/m/api/state": case "/m/api/series":
+                    Mobile(ctx, path); break;
+                case "/api/remote":
+                    if (!post) { Send(ctx, 200, Json, RemoteInfo()); break; }
+                    try { Send(ctx, 200, Json, SetRemote(Body(q))); }
+                    catch (Exception ex) { Log("phone page switch failed: " + ex.Message); Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/screens":
+                    var scr = Path.Combine(logsDir, "screens.json");
+                    Send(ctx, 200, Json, File.Exists(scr) ? File.ReadAllBytes(scr) : Encoding.UTF8.GetBytes("[]"));
+                    break;
+                case "/settings":
+                case "/settings/":
+                    var page = Path.Combine(webDir, "settings.html");
+                    if (File.Exists(page)) Send(ctx, 200, "text/html; charset=utf-8", File.ReadAllBytes(page));
+                    else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("settings page not installed"));
+                    break;
+                case "/api/config":
+                    if (!post) { Send(ctx, 200, Json, File.ReadAllBytes(configPath)); break; }
+                    try
+                    {
+                        var text = Body(q);
+                        CheckConfig(text);
+                        File.Copy(configPath, configPath + ".bak", true);
+                        WriteAtomic(configPath, text);
+                        Log("configuration saved from the settings page");
+                        Send(ctx, 200, Json, Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    }
+                    catch (Exception ex) { Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/preview":
+                    if (!post) { Send(ctx, 405, "text/plain", Encoding.UTF8.GetBytes("POST")); break; }
+                    try
+                    {
+                        var text = Body(q);
+                        CheckConfig(text);
+                        var draft = Path.Combine(logsDir, "preview_config.json");
+                        WriteAtomic(draft, text);
+                        var pageId = q.QueryString["page"] ?? "";
+                        WriteAtomic(Path.Combine(logsDir, "preview.request"), pageId + "\n" + draft);
+                        Send(ctx, 200, Json, Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    }
+                    catch (Exception ex) { Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/preview.png":
+                    var png = Path.Combine(logsDir, "preview.png");
+                    if (File.Exists(png)) Send(ctx, 200, "image/png", File.ReadAllBytes(png)); else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("none"));
+                    break;
+                case "/api/preview.stamp":
+                    var p2 = Path.Combine(logsDir, "preview.png");
+                    long t = File.Exists(p2) ? new DateTimeOffset(File.GetLastWriteTimeUtc(p2)).ToUnixTimeMilliseconds() : 0;
+                    Send(ctx, 200, Json, Encoding.UTF8.GetBytes("{\"t\":" + t.ToString(Inv) + "}"));
+                    break;
                 default: Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); break;
             }
+        }
+
+        // ------------------------------------------------------------------ phone page
+        static string remoteKey = "", remotePages = "";
+        static int remotePort;
+        static bool remoteOn, remoteWanted;
+        static byte[] layoutJson;
+        static DateTime layoutStamp;
+        static readonly object layoutLock = new object();
+
+        // The pages the phone page shows: "language", "columns" and the enabled pages (those named in
+        // remote.pages, in that order, when it names any), read from the configuration file and cached
+        // until the file changes. Nothing else of the configuration is passed on.
+        static byte[] LayoutJson()
+        {
+            lock (layoutLock)
+            {
+                var stamp = File.GetLastWriteTimeUtc(configPath);
+                if (layoutJson != null && stamp == layoutStamp) return layoutJson;
+                var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(configPath), opts);
+                var root = doc.RootElement;
+                var want = remotePages.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).ToList();
+                var pages = new List<System.Text.Json.JsonElement>();
+                if (root.TryGetProperty("pages", out var ps) && ps.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var p in ps.EnumerateArray())
+                    {
+                        if (p.TryGetProperty("enabled", out var en) && en.ValueKind == System.Text.Json.JsonValueKind.False) continue;
+                        pages.Add(p);
+                    }
+                else
+                    using (var d2 = System.Text.Json.JsonDocument.Parse("{\"id\":\"hardware\",\"title\":\"Hardware\",\"layout\":\"columns\"}"))
+                        pages.Add(d2.RootElement.Clone());
+                string Id(System.Text.Json.JsonElement p) => p.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
+                if (want.Count > 0) pages = want.SelectMany(w => pages.Where(p => Id(p) == w)).ToList();
+                using var ms = new MemoryStream();
+                using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+                {
+                    w.WriteStartObject();
+                    w.WriteString("language", root.TryGetProperty("language", out var lang) && lang.ValueKind == System.Text.Json.JsonValueKind.String ? lang.GetString() : "auto");
+                    w.WritePropertyName("columns");
+                    if (root.TryGetProperty("columns", out var cols)) cols.WriteTo(w); else { w.WriteStartArray(); w.WriteEndArray(); }
+                    w.WritePropertyName("pages");
+                    w.WriteStartArray();
+                    foreach (var p in pages) p.WriteTo(w);
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }
+                layoutJson = ms.ToArray(); layoutStamp = stamp;
+                return layoutJson;
+            }
+        }
+
+        static void Mobile(HttpListenerContext ctx, string path)
+        {
+            const string Json = "application/json; charset=utf-8";
+            var h = ctx.Response.Headers;
+            h["X-Content-Type-Options"] = "nosniff";
+            h["Referrer-Policy"] = "no-referrer";
+            switch (path)
+            {
+                case "/m": case "/m/":
+                    var page = Path.Combine(webDir, "mobile.html");
+                    h["Content-Security-Policy"] = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:";
+                    if (File.Exists(page)) Send(ctx, 200, "text/html; charset=utf-8", File.ReadAllBytes(page));
+                    else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("phone page not installed"));
+                    break;
+                case "/m/api/layout":
+                    try { Send(ctx, 200, Json, LayoutJson()); }
+                    catch (Exception ex) { Send(ctx, 500, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("configuration: " + ex.Message)); }
+                    break;
+                case "/m/api/state": Send(ctx, 200, Json, stateJson); break;
+                case "/m/api/series": Send(ctx, 200, Json, Series.Json()); break;
+            }
+        }
+
+        // The remote listener: GET only, the phone page and its data, the data only with the key.
+        static void HandleRemote(HttpListenerContext ctx)
+        {
+            var q = ctx.Request;
+            string path = q.Url.AbsolutePath;
+            if (q.HttpMethod != "GET" && q.HttpMethod != "HEAD") { Send(ctx, 405, "text/plain", Encoding.UTF8.GetBytes("GET")); return; }
+            if (path == "/" ) { ctx.Response.Redirect("/m"); ctx.Response.Close(); return; }
+            if (path != "/m" && path != "/m/" && !path.StartsWith("/m/api/", StringComparison.Ordinal))
+            { Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); return; }
+            if (path.StartsWith("/m/api/", StringComparison.Ordinal))
+            {
+                var given = Encoding.UTF8.GetBytes(q.Headers["X-AgentPanel-Key"] ?? "");
+                var key = Encoding.UTF8.GetBytes(remoteKey);
+                if (key.Length == 0 || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(given, key))
+                { Send(ctx, 401, "text/plain", Encoding.UTF8.GetBytes("access key required")); return; }
+                if (path != "/m/api/layout" && path != "/m/api/state" && path != "/m/api/series")
+                { Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); return; }
+            }
+            Mobile(ctx, path);
+        }
+
+        // The machine's IPv4 addresses on interfaces that are up (not loopback): where a device can reach it.
+        static List<string> Addresses()
+        {
+            var list = new List<string>();
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (var a in ni.GetIPProperties().UnicastAddresses)
+                        if (a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                            list.Add(a.Address.ToString());
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        static byte[] RemoteInfo()
+        {
+            var sb = new StringBuilder("{\"enabled\":");
+            sb.Append(remoteOn ? "true" : "false");
+            sb.Append(",\"configured\":").Append(remoteWanted ? "true" : "false");
+            sb.Append(",\"port\":").Append(remotePort.ToString(Inv));
+            sb.Append(",\"key\":"); Str(sb, remoteOn ? remoteKey : "");
+            sb.Append(",\"addresses\":[");
+            var addrs = Addresses();
+            for (int i = 0; i < addrs.Count; i++) { if (i > 0) sb.Append(','); Str(sb, addrs[i]); }
+            sb.Append("],\"networks\":[");
+            var nets = Networks();
+            for (int i = 0; i < nets.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"name\":"); Str(sb, nets[i].name); sb.Append(",\"category\":"); Str(sb, nets[i].category); sb.Append('}');
+            }
+            sb.Append("],\"elevated\":").Append(elevated ? "true" : "false");
+            return Encoding.UTF8.GetBytes(sb.Append('}').ToString());
+        }
+
+        // The connected networks and what Windows calls them (Public, Private, Domain): the firewall rule opens
+        // the port on Private networks only, so a phone on a network called Public cannot reach the page.
+        static List<(string name, string category)> Networks()
+        {
+            var list = new List<(string, string)>();
+            try
+            {
+                var t = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));   // NetworkListManager
+                var nlm = Activator.CreateInstance(t);
+                var nets = (System.Collections.IEnumerable)t.InvokeMember("GetNetworks", System.Reflection.BindingFlags.InvokeMethod, null, nlm, new object[] { 1 });   // connected
+                foreach (var n in nets)
+                {
+                    var nt = n.GetType();
+                    var name = nt.InvokeMember("GetName", System.Reflection.BindingFlags.InvokeMethod, null, n, null) as string ?? "";
+                    int cat = Convert.ToInt32(nt.InvokeMember("GetCategory", System.Reflection.BindingFlags.InvokeMethod, null, n, null), Inv);
+                    list.Add((name, cat == 1 ? "Private" : cat == 2 ? "Domain" : "Public"));
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        // ------------------------------------------------------------------ turning the phone page on and off
+        // POST /api/remote { "enabled": true|false } from the settings page: remote.enabled is saved in the
+        // configuration, and the listener and the firewall rule "Agent Panel phone page" (TCP remote.port, Private
+        // networks, local subnet) are opened or closed at once. The service runs elevated, so no UAC prompt.
+        const string RuleName = "Agent Panel phone page";
+        static HttpListener remoteListener;
+
+        static string Netsh(string args)
+        {
+            var psi = new ProcessStartInfo("netsh.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using var p = Process.Start(psi);
+            var o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit(10000);
+            return p.ExitCode == 0 ? null : o.Trim();
+        }
+
+        static byte[] SetRemote(string body)
+        {
+            var opts = new System.Text.Json.Nodes.JsonNodeOptions();
+            var docOpts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            bool on;
+            using (var req = System.Text.Json.JsonDocument.Parse(body)) on = req.RootElement.GetProperty("enabled").GetBoolean();
+            if (!elevated) throw new InvalidOperationException("the data service is not elevated: it cannot open the firewall");
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(configPath), opts, docOpts).AsObject();
+            if (root["remote"] is not System.Text.Json.Nodes.JsonObject remote) { remote = new System.Text.Json.Nodes.JsonObject(); root["remote"] = remote; }
+            int port = remote["port"] is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<int>(out var pi) ? pi : 8831;
+            remote["enabled"] = on;
+            File.Copy(configPath, configPath + ".bak", true);
+            WriteAtomic(configPath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            remoteWanted = on;
+            Netsh("advfirewall firewall delete rule name=\"" + RuleName + "\"");   // fails harmlessly when there is none
+            if (on)
+            {
+                var err = Netsh("advfirewall firewall add rule name=\"" + RuleName + "\" dir=in action=allow protocol=TCP localport=" + port.ToString(Inv)
+                                + " profile=private remoteip=localsubnet");
+                if (err != null) throw new InvalidOperationException("firewall rule not added: " + err);
+                if (!remoteOn)
+                {
+                    var e = StartRemote(port, LoadKey(Path.Combine(logsDir, "remote_key.txt")));
+                    if (e != null) throw new InvalidOperationException("phone page not started: " + e);
+                }
+                Log("phone page turned on from the settings page");
+            }
+            else
+            {
+                try { remoteListener?.Stop(); remoteListener?.Close(); } catch { }
+                remoteListener = null; remoteOn = false;
+                Log("phone page turned off from the settings page");
+            }
+            return RemoteInfo();
+        }
+
+        // The access key from keyFile, made (24 random bytes, URL-safe base64) when the file is missing.
+        public static string LoadKey(string keyFile)
+        {
+            if (File.Exists(keyFile))
+            {
+                var k = File.ReadAllText(keyFile).Trim();
+                if (k.Length >= 16) return k;
+            }
+            var b = System.Security.Cryptography.RandomNumberGenerator.GetBytes(24);
+            var key = Convert.ToBase64String(b).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+            WriteAtomic(keyFile, key);
+            Log("made a new access key for the phone page");
+            return key;
+        }
+
+        // The pages the phone page shows (comma-separated ids; empty = every enabled page), for both listeners.
+        public static void SetMobilePages(string pages, bool wanted) { remotePages = pages ?? ""; remoteWanted = wanted; layoutJson = null; }
+
+        // Serve the phone page on every address of the machine at port. Needs the process to be elevated
+        // (an HttpListener on "+" needs administrator rights or a URL reservation) and an inbound firewall
+        // rule for the port (install.ps1 adds one when remote.enabled). Returns an error, or null.
+        public static string StartRemote(int port, string key)
+        {
+            if (string.IsNullOrEmpty(key) || key.Length < 16) return "no access key";
+            remoteKey = key; remotePort = port;
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://+:" + port.ToString(Inv) + "/");
+            try { listener.Start(); }
+            catch (Exception ex) { return ex.Message; }
+            remoteListener = listener;
+            remoteOn = true;
+            Log("phone page listening on port " + port.ToString(Inv) + " of every address");
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch (Exception ex) { if (remoteListener == listener) { Log("remote listener stopped: " + ex.Message); remoteOn = false; } return; }
+                    try { HandleRemote(ctx); } catch { try { ctx.Response.Abort(); } catch { } }
+                }
+            }) { IsBackground = true, Name = "http-remote" }.Start();
+            return null;
         }
 
         // Start the sampler and the HTTP server; returns at once (both run on background threads).
         public static void Start(int port)
         {
+            servicePort = port;
             Sample();
             new Thread(() =>
             {
@@ -297,5 +684,545 @@ namespace AgentPanelService
                 }
             }) { IsBackground = true, Name = "http" }.Start();
         }
+
+        internal static void LogLine(string m) => Log(m);
+    }
+
+    // ---------------------------------------------------------------------- token usage
+    // Token usage of Codex, Claude Code and Antigravity from their local session logs, as TokenMaster counts it.
+    //
+    // The logs are large (2026-12-18: Codex 54 GB, Claude Code 12.6 GB), so the scan is incremental and
+    // reads bytes, not text: per file it keeps the offset read up to, and only lines holding a marker
+    // ("token_count" for Codex, "usage" in an assistant line for Claude) are parsed. Nothing but token
+    // counts and timestamps is read out of a line; no prompt or reply text is kept.
+    //   Codex: each token_count event carries the session's cumulative total_token_usage; the usage of a
+    //          turn is the difference to the previous event of the same file. input_tokens includes the
+    //          cached part: input = input - cached, cache read = cached, output = output_tokens (reasoning
+    //          included), total = total_tokens.
+    //   Claude: an assistant line's message.usage; the same message (message id + request id) is written
+    //          on several lines, so each is counted once, at its largest. input = input + cache creation,
+    //          cache read = cache_read_input_tokens, total = all four.
+    //          Per login (claude_accounts): the Claude desktop app's session files name the organization each
+    //          session ran under; a log line's sessionId is matched to them (see ReadClaudeSessions).
+    //   Antigravity: one SQLite database per conversation (~\.gemini\antigravity\conversations\*.db); each
+    //          model response is a row of its steps table whose metadata holds the call's usage (see
+    //          ScanAntigravity). Read through Windows' own winsqlite3.dll; per database the last step read.
+    // Totals are kept per provider in 10-minute buckets for `Days` days, in <dir>\usage_state.json.
+    public static class Usage
+    {
+        public static bool Enabled;
+        public static volatile string Json = "{}";
+        public static int Days = 31;
+        static string stateFile, codexRoot, agRoot, claudeSessions = "";
+        static readonly List<string> Providers = new List<string> { "claude", "codex", "antigravity" };
+        // Claude per login: the Claude desktop app files each session under <sessions>\<account>\<organization>\
+        // local_*.json, whose cliSessionId is the sessionId of the Claude Code log lines. An organization
+        // named in claude_accounts gets a provider of its own (counted in "claude" as well).
+        static readonly Dictionary<string, string> orgProvider = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, string> sessionProvider = new Dictionary<string, string>();
+        static readonly Dictionary<string, long> sessionFileTime = new Dictionary<string, long>();
+        static string[] claudeRoots = Array.Empty<string>();
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        static readonly System.Text.Json.JsonSerializerOptions JsonOpts = new System.Text.Json.JsonSerializerOptions { IncludeFields = true };
+
+        public sealed class FileState { public long Offset; public long[] Totals; }   // Totals (Codex): input, cached, output, total
+        public sealed class StateData
+        {
+            public Dictionary<string, FileState> Files = new Dictionary<string, FileState>();
+            // provider -> 10-minute bucket (unix s / 600) -> { total, input, output, cache read }
+            public Dictionary<string, Dictionary<long, long[]>> Buckets = new Dictionary<string, Dictionary<long, long[]>>
+                { ["codex"] = new Dictionary<long, long[]>(), ["claude"] = new Dictionary<long, long[]>(), ["antigravity"] = new Dictionary<long, long[]>() };
+        }
+        static StateData data = new StateData();
+        // Claude messages counted in this run: id -> counted { total, input, output, cache }
+        static readonly Dictionary<string, long[]> claudeSeen = new Dictionary<string, long[]>();
+        static bool firstPassDone;
+
+        // claudeAccounts: "<provider>=<organization id>;..." (claudeSessions: the desktop app's session folder).
+        public static void Start(string dir, string codex, string claudeDirs, string antigravity, string claudeSessionsDir, string claudeAccounts, int days)
+        {
+            Enabled = true; Days = days > 0 ? days : 31;
+            Directory.CreateDirectory(dir);
+            stateFile = Path.Combine(dir, "usage_state.json");
+            codexRoot = codex ?? "";
+            agRoot = antigravity ?? "";
+            claudeSessions = claudeSessionsDir ?? "";
+            claudeRoots = (claudeDirs ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var pair in (claudeAccounts ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var kv = pair.Split('=', 2, StringSplitOptions.TrimEntries);
+                if (kv.Length == 2 && kv[0].Length > 0 && kv[1].Length > 0 && !Providers.Contains(kv[0])) { orgProvider[kv[1]] = kv[0]; Providers.Add(kv[0]); }
+            }
+            try { if (File.Exists(stateFile)) data = System.Text.Json.JsonSerializer.Deserialize<StateData>(File.ReadAllText(stateFile), JsonOpts) ?? new StateData(); }
+            catch (Exception ex) { Service.LogLine("usage state unreadable, starting over: " + ex.Message); data = new StateData(); }
+            // a login provider new to the state: read the Claude logs again from the start, so it gets its history
+            if (orgProvider.Values.Any(p => !data.Buckets.ContainsKey(p)))
+            {
+                Service.LogLine("usage: Claude logins added, reading the Claude logs again");
+                data.Buckets["claude"] = new Dictionary<long, long[]>();
+                foreach (var p in orgProvider.Values) data.Buckets[p] = new Dictionary<long, long[]>();
+                foreach (var f in data.Files.Keys.Where(f => claudeRoots.Any(r => f.StartsWith(r, StringComparison.OrdinalIgnoreCase))).ToList()) data.Files.Remove(f);
+            }
+            foreach (var p in Providers) if (!data.Buckets.ContainsKey(p)) data.Buckets[p] = new Dictionary<long, long[]>();
+            foreach (var p in data.Buckets.Keys.Where(p => !Providers.Contains(p)).ToList()) data.Buckets.Remove(p);   // logins no longer configured
+            BuildJson();
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    var sw = Stopwatch.StartNew();
+                    try
+                    {
+                        long bytes = ScanAll();
+                        Prune();
+                        if (bytes > 0 || !firstPassDone) Save();
+                        if (!firstPassDone || sw.ElapsedMilliseconds > 5000)
+                            Service.LogLine($"usage scan: {bytes / 1048576.0:F0} MB read in {sw.ElapsedMilliseconds / 1000.0:F1} s, {data.Files.Count} files known");
+                        firstPassDone = true;
+                        BuildJson();
+                    }
+                    catch (Exception ex) { Service.LogLine("usage scan failed: " + ex.Message); }
+                    Thread.Sleep(60000);
+                }
+            }) { IsBackground = true, Name = "usage", Priority = ThreadPriority.BelowNormal }.Start();
+        }
+
+        // The desktop app's session files of the organizations in claude_accounts: cliSessionId -> provider.
+        static void ReadClaudeSessions()
+        {
+            if (orgProvider.Count == 0 || !Directory.Exists(claudeSessions)) return;
+            foreach (var account in Directory.EnumerateDirectories(claudeSessions))
+                foreach (var org in Directory.EnumerateDirectories(account))
+                {
+                    if (!orgProvider.TryGetValue(Path.GetFileName(org), out var prov)) continue;
+                    foreach (var f in Directory.EnumerateFiles(org, "*.json"))
+                    {
+                        long t;
+                        try { t = File.GetLastWriteTimeUtc(f).Ticks; } catch { continue; }
+                        if (sessionFileTime.TryGetValue(f, out var had) && had == t) continue;
+                        sessionFileTime[f] = t;
+                        try
+                        {
+                            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(f));
+                            foreach (var key in new[] { "cliSessionId", "lastAssistantCliSessionId" })
+                                if (doc.RootElement.TryGetProperty(key, out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String && id.GetString() is string s && s.Length > 0)
+                                    sessionProvider[s] = prov;
+                        }
+                        catch { }
+                    }
+                }
+        }
+
+        static long ScanAll()
+        {
+            long bytes = 0;
+            ReadClaudeSessions();
+            var cut = DateTime.Now.AddDays(-Days - 2);
+            if (Directory.Exists(codexRoot))
+                foreach (var f in Directory.EnumerateFiles(codexRoot, "*.jsonl", SearchOption.AllDirectories))
+                {
+                    // sessions\YYYY\MM\DD\rollout-...: a file not seen before is skipped when its day is past
+                    if (!data.Files.ContainsKey(f) && PathDate(f) is DateTime d && d < cut) continue;
+                    bytes += ScanFile(f, true);
+                }
+            foreach (var root in claudeRoots)
+                if (Directory.Exists(root))
+                    foreach (var f in Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories))
+                    {
+                        if (!data.Files.ContainsKey(f) && File.GetLastWriteTime(f) < cut) continue;
+                        bytes += ScanFile(f, false);
+                    }
+            if (Directory.Exists(agRoot))
+                foreach (var f in Directory.EnumerateFiles(agRoot, "*.db", SearchOption.TopDirectoryOnly))
+                {
+                    var wal = f + "-wal";
+                    var mtime = File.GetLastWriteTimeUtc(f);
+                    if (File.Exists(wal)) { var w = File.GetLastWriteTimeUtc(wal); if (w > mtime) mtime = w; }
+                    if (!data.Files.ContainsKey(f) && mtime < cut.ToUniversalTime()) continue;
+                    bytes += ScanAntigravity(f, mtime.Ticks);
+                }
+            return bytes;
+        }
+
+        // One Antigravity conversation database: the steps after the last one read. A step that is a model
+        // response carries, in its metadata (protobuf), field 1 = a Timestamp (1 = unix seconds) and field 9 =
+        // the call's usage: 2 = input not served from the cache, 3 = output (9 thinking + 10 reply), 5 = cache
+        // read. Offset is the last step index read; Totals[0] the database's write time when it was read.
+        static long ScanAntigravity(string path, long mtime)
+        {
+            if (!data.Files.TryGetValue(path, out var st)) { st = new FileState { Offset = -1 }; data.Files[path] = st; }
+            if (st.Totals != null && st.Totals.Length == 1 && st.Totals[0] == mtime) return 0;
+            long read = 0;
+            try
+            {
+                using var db = new Sqlite(path);
+                foreach (var (idx, meta) in db.Steps(st.Offset))
+                {
+                    read += meta.Length;
+                    if (idx > st.Offset) st.Offset = idx;
+                    var u = Pb.Bytes(meta, 9);
+                    if (u.IsEmpty) continue;
+                    long secs = Pb.Varint(Pb.Bytes(meta, 1), 1);
+                    if (secs <= 0) continue;
+                    long input = Pb.Varint(u, 2), output = Pb.Varint(u, 3), cache = Pb.Varint(u, 5);
+                    if (input + output + cache > 0)
+                        Add("antigravity", DateTimeOffset.FromUnixTimeSeconds(secs), input + output + cache, input, output, cache);
+                }
+                st.Totals = new[] { mtime };
+            }
+            catch (Exception ex) { if (!firstPassDone) Service.LogLine("antigravity usage: " + Path.GetFileName(path) + ": " + ex.Message); }
+            return read;
+        }
+
+        // The few protobuf reads the Antigravity scan needs: the first field of a number, as a varint or as bytes.
+        static class Pb
+        {
+            static bool Next(ReadOnlySpan<byte> b, ref int i, out int field, out int wire, out long v, out int start, out int len)
+            {
+                field = wire = start = len = 0; v = 0;
+                if (i >= b.Length) return false;
+                ulong key = Read(b, ref i); field = (int)(key >> 3); wire = (int)(key & 7);
+                switch (wire)
+                {
+                    case 0: v = (long)Read(b, ref i); return true;
+                    case 1: i += 8; return i <= b.Length;
+                    case 5: i += 4; return i <= b.Length;
+                    case 2: len = (int)Read(b, ref i); start = i; i += len; return len >= 0 && i <= b.Length;
+                    default: return false;
+                }
+            }
+            static ulong Read(ReadOnlySpan<byte> b, ref int i)
+            {
+                ulong r = 0; int s = 0;
+                while (i < b.Length) { byte x = b[i++]; r |= (ulong)(x & 0x7f) << s; s += 7; if ((x & 0x80) == 0 || s > 63) break; }
+                return r;
+            }
+            public static long Varint(ReadOnlySpan<byte> b, int f)
+            {
+                int i = 0;
+                try { while (Next(b, ref i, out var fi, out var w, out var v, out _, out _)) if (fi == f && w == 0) return v; } catch { }
+                return 0;
+            }
+            public static ReadOnlySpan<byte> Bytes(ReadOnlySpan<byte> b, int f)
+            {
+                int i = 0;
+                try { while (Next(b, ref i, out var fi, out var w, out _, out var s, out var n)) if (fi == f && w == 2) return b.Slice(s, n); } catch { }
+                return ReadOnlySpan<byte>.Empty;
+            }
+        }
+
+        // Read-only access to a SQLite file through winsqlite3.dll, which ships with Windows 10 and 11.
+        sealed class Sqlite : IDisposable
+        {
+            const string Dll = "winsqlite3.dll";
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_open_v2(byte[] name, out IntPtr db, int flags, IntPtr vfs);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_close_v2(IntPtr db);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr stmt, IntPtr tail);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_bind_int64(IntPtr stmt, int i, long v);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_step(IntPtr stmt);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern long sqlite3_column_int64(IntPtr stmt, int i);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern IntPtr sqlite3_column_blob(IntPtr stmt, int i);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_column_bytes(IntPtr stmt, int i);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern int sqlite3_finalize(IntPtr stmt);
+            [System.Runtime.InteropServices.DllImport(Dll)] static extern IntPtr sqlite3_errmsg(IntPtr db);
+            const int ReadOnly = 0x1, Uri = 0x40, Row = 100, Done = 101;
+            IntPtr db;
+
+            public Sqlite(string path)
+            {
+                var uri = "file:///" + path.Replace('\\', '/').Replace("%", "%25").Replace("?", "%3f").Replace("#", "%23") + "?mode=ro";
+                if (sqlite3_open_v2(Utf8z(uri), out db, ReadOnly | Uri, IntPtr.Zero) != 0) throw new IOException(Error());
+                sqlite3_busy_timeout(db, 2000);
+            }
+            static byte[] Utf8z(string s) => Encoding.UTF8.GetBytes(s + "\0");
+            string Error() => db == IntPtr.Zero ? "open failed" : System.Runtime.InteropServices.Marshal.PtrToStringUTF8(sqlite3_errmsg(db)) ?? "error";
+
+            // (idx, metadata) of the steps after the given index, in order; metadata copied out of SQLite.
+            public List<(long, byte[])> Steps(long after)
+            {
+                var list = new List<(long, byte[])>();
+                if (sqlite3_prepare_v2(db, Utf8z("select idx, metadata from steps where idx > ?1 order by idx"), -1, out var stmt, IntPtr.Zero) != 0) throw new IOException(Error());
+                try
+                {
+                    sqlite3_bind_int64(stmt, 1, after);
+                    int rc;
+                    while ((rc = sqlite3_step(stmt)) == Row)
+                    {
+                        int n = sqlite3_column_bytes(stmt, 1);
+                        var b = new byte[n];
+                        if (n > 0) System.Runtime.InteropServices.Marshal.Copy(sqlite3_column_blob(stmt, 1), b, 0, n);
+                        list.Add((sqlite3_column_int64(stmt, 0), b));
+                    }
+                    if (rc != Done) throw new IOException(Error());
+                }
+                finally { sqlite3_finalize(stmt); }
+                return list;
+            }
+            public void Dispose() { if (db != IntPtr.Zero) { sqlite3_close_v2(db); db = IntPtr.Zero; } }
+        }
+
+        static DateTime? PathDate(string f)
+        {
+            var parts = f.Split(Path.DirectorySeparatorChar);
+            for (int i = 0; i + 2 < parts.Length; i++)
+                if (parts[i].Length == 4 && int.TryParse(parts[i], out var y) && int.TryParse(parts[i + 1], out var m) && int.TryParse(parts[i + 2], out var dd)
+                    && y > 2000 && m >= 1 && m <= 12 && dd >= 1 && dd <= 31)
+                    return new DateTime(y, m, dd);
+            return null;
+        }
+
+        static readonly byte[] CodexMark = Encoding.UTF8.GetBytes("\"token_count\"");
+        static readonly byte[] ClaudeMark = Encoding.UTF8.GetBytes("\"usage\"");
+
+        // Read the part of a file written since the last scan; returns the bytes read.
+        static long ScanFile(string path, bool codex)
+        {
+            long len;
+            try { len = new FileInfo(path).Length; } catch { return 0; }
+            if (!data.Files.TryGetValue(path, out var st)) { st = new FileState(); data.Files[path] = st; }
+            if (len < st.Offset) { st.Offset = 0; st.Totals = null; }   // rewritten
+            if (len == st.Offset) return 0;
+            var mark = codex ? CodexMark : ClaudeMark;
+            long read = 0;
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+                fs.Seek(st.Offset, SeekOrigin.Begin);
+                var buf = new byte[1 << 20];
+                int filled = 0;
+                while (true)
+                {
+                    int n = fs.Read(buf, filled, buf.Length - filled);
+                    if (n <= 0) break;
+                    read += n; filled += n;
+                    var span = new ReadOnlySpan<byte>(buf, 0, filled);
+                    int lastNl = span.LastIndexOf((byte)'\n');
+                    if (lastNl < 0)
+                    {
+                        // one line longer than the buffer: grow it
+                        if (filled == buf.Length) Array.Resize(ref buf, buf.Length * 2);
+                        continue;
+                    }
+                    var whole = span.Slice(0, lastNl + 1);
+                    if (whole.IndexOf(mark) >= 0)
+                    {
+                        int pos = 0;
+                        while (pos < whole.Length)
+                        {
+                            int nl = whole.Slice(pos).IndexOf((byte)'\n');
+                            var line = whole.Slice(pos, nl);
+                            if (line.IndexOf(mark) >= 0) { try { if (codex) Codex(line, st); else Claude(line); } catch { } }
+                            pos += nl + 1;
+                        }
+                    }
+                    st.Offset += lastNl + 1;
+                    int rest = filled - (lastNl + 1);
+                    Buffer.BlockCopy(buf, lastNl + 1, buf, 0, rest);
+                    filled = rest;
+                }
+            }
+            catch (IOException) { }
+            return read;
+        }
+
+        static long L(System.Text.Json.JsonElement e, string n) =>
+            e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetInt64() : 0;
+
+        static void Add(string provider, DateTimeOffset ts, long total, long input, long output, long cache)
+        {
+            if (ts < DateTimeOffset.UtcNow.AddDays(-Days)) return;
+            var b = data.Buckets[provider];
+            long key = ts.ToUnixTimeSeconds() / 600;
+            if (!b.TryGetValue(key, out var a)) { a = new long[4]; b[key] = a; }
+            a[0] += total; a[1] += input; a[2] += output; a[3] += cache;
+        }
+
+        static void Codex(ReadOnlySpan<byte> line, FileState st)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line.ToArray());
+            var r = doc.RootElement;
+            if (!r.TryGetProperty("payload", out var p) || !p.TryGetProperty("info", out var info) || info.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            if (!info.TryGetProperty("total_token_usage", out var u)) return;
+            if (!r.TryGetProperty("timestamp", out var tsEl) || !DateTimeOffset.TryParse(tsEl.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var ts)) return;
+            var now = new[] { L(u, "input_tokens"), L(u, "cached_input_tokens"), L(u, "output_tokens"), L(u, "total_tokens") };
+            var prev = st.Totals ?? new long[4];
+            var d = new long[4];
+            bool reset = false;
+            for (int i = 0; i < 4; i++) { d[i] = now[i] - prev[i]; if (d[i] < 0) reset = true; }
+            if (reset) d = now;   // a new session in the same file: count from zero
+            st.Totals = now;
+            if (d[3] <= 0) return;
+            Add("codex", ts, d[3], d[0] - d[1], d[2], d[1]);
+        }
+
+        static void Claude(ReadOnlySpan<byte> line)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line.ToArray());
+            var r = doc.RootElement;
+            if (!r.TryGetProperty("type", out var t) || t.GetString() != "assistant") return;
+            if (!r.TryGetProperty("message", out var m) || !m.TryGetProperty("usage", out var u)) return;
+            if (!r.TryGetProperty("timestamp", out var tsEl) || !DateTimeOffset.TryParse(tsEl.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var ts)) return;
+            string id = (m.TryGetProperty("id", out var mid) ? mid.GetString() : "") + "|" + (r.TryGetProperty("requestId", out var rid) ? rid.GetString() : "");
+            long input = L(u, "input_tokens") + L(u, "cache_creation_input_tokens"), cache = L(u, "cache_read_input_tokens"), output = L(u, "output_tokens");
+            var now = new[] { input + cache + output, input, output, cache };
+            string login = r.TryGetProperty("sessionId", out var sid) && sid.ValueKind == System.Text.Json.JsonValueKind.String
+                && sessionProvider.TryGetValue(sid.GetString() ?? "", out var lp) ? lp : null;
+            if (id.Length > 1 && claudeSeen.TryGetValue(id, out var had))
+            {
+                var d = new long[4];
+                bool more = false;
+                for (int i = 0; i < 4; i++) { d[i] = Math.Max(0, now[i] - had[i]); if (d[i] > 0) more = true; had[i] = Math.Max(had[i], now[i]); }
+                if (more) AddClaude(login, ts, d);
+                return;
+            }
+            if (id.Length > 1) claudeSeen[id] = (long[])now.Clone();
+            if (now[0] > 0) AddClaude(login, ts, now);
+        }
+
+        static void AddClaude(string login, DateTimeOffset ts, long[] d)
+        {
+            Add("claude", ts, d[0], d[1], d[2], d[3]);
+            if (login != null) Add(login, ts, d[0], d[1], d[2], d[3]);
+        }
+
+        static void Prune()
+        {
+            long cut = DateTimeOffset.UtcNow.AddDays(-Days).ToUnixTimeSeconds() / 600;
+            foreach (var b in data.Buckets.Values)
+                foreach (var k in b.Keys.Where(k => k < cut).ToList()) b.Remove(k);
+            foreach (var f in data.Files.Keys.Where(f => !File.Exists(f)).ToList()) data.Files.Remove(f);
+            if (claudeSeen.Count > 400000) claudeSeen.Clear();
+        }
+
+        static void Save()
+        {
+            var tmp = stateFile + ".tmp";
+            File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(data, JsonOpts));
+            File.Move(tmp, stateFile, true);
+        }
+
+        // { "<provider>": { today, d7, d30, today_in, today_out, today_cache, rate24h: [144 totals, oldest first] }, "ready" }
+        static void BuildJson()
+        {
+            var sb = new StringBuilder("{");
+            long nowKey = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 600;
+            long todayKey = new DateTimeOffset(DateTime.Today).ToUnixTimeSeconds() / 600;
+            long k7 = nowKey - 7 * 144, k30 = nowKey - 30 * 144;
+            bool first = true;
+            foreach (var p in Providers)
+            {
+                var b = data.Buckets[p];
+                if (p == "antigravity" && b.Count == 0 && !Directory.Exists(agRoot)) continue;
+                long today = 0, d7 = 0, d30 = 0, tin = 0, tout = 0, tcache = 0;
+                foreach (var kv in b)
+                {
+                    if (kv.Key > k30) d30 += kv.Value[0];
+                    if (kv.Key > k7) d7 += kv.Value[0];
+                    if (kv.Key >= todayKey) { today += kv.Value[0]; tin += kv.Value[1]; tout += kv.Value[2]; tcache += kv.Value[3]; }
+                }
+                if (!first) sb.Append(','); first = false;
+                sb.Append('"').Append(p).Append("\":{\"today\":").Append(today.ToString(Inv)).Append(",\"d7\":").Append(d7.ToString(Inv))
+                  .Append(",\"d30\":").Append(d30.ToString(Inv)).Append(",\"today_in\":").Append(tin.ToString(Inv))
+                  .Append(",\"today_out\":").Append(tout.ToString(Inv)).Append(",\"today_cache\":").Append(tcache.ToString(Inv)).Append(",\"rate24h\":[");
+                for (long k = nowKey - 143; k <= nowKey; k++)
+                {
+                    if (k > nowKey - 143) sb.Append(',');
+                    sb.Append((b.TryGetValue(k, out var a) ? a[0] : 0).ToString(Inv));
+                }
+                sb.Append("]}");
+            }
+            sb.Append(",\"ready\":").Append(firstPassDone ? "true" : "false").Append('}');
+            Json = sb.ToString();
+        }
+    }
+
+    // ---------------------------------------------------------------------- minute series
+    // The sources of the configuration's "record" ("ext:944", "lhm:<id>"), sampled once a minute and
+    // kept for 24 hours in <dir>\series.json, for charts that outlive a restart.
+    public static class Series
+    {
+        const int Keep = 1440;
+        static string file;
+        static string[] sources = Array.Empty<string>();
+        static readonly Dictionary<string, double?[]> data = new Dictionary<string, double?[]>();
+        static long lastMinute = -1;
+        static readonly object gate = new object();
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        public static void Start(string dir, string sourceList)
+        {
+            sources = (sourceList ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (sources.Length == 0) return;
+            Directory.CreateDirectory(dir);
+            file = Path.Combine(dir, "series.json");
+            long nowMin = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
+            foreach (var s in sources) data[s] = new double?[Keep];
+            try
+            {
+                if (File.Exists(file))
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                    long end = doc.RootElement.GetProperty("end").GetInt64() / 60;
+                    foreach (var p in doc.RootElement.GetProperty("data").EnumerateObject())
+                    {
+                        if (!data.TryGetValue(p.Name, out var arr)) continue;
+                        var vals = p.Value.EnumerateArray().ToArray();
+                        for (int i = 0; i < vals.Length; i++)
+                        {
+                            long minute = end - (vals.Length - 1 - i);
+                            long slot = minute - (nowMin - Keep + 1);
+                            if (slot >= 0 && slot < Keep && vals[i].ValueKind == System.Text.Json.JsonValueKind.Number) arr[slot] = vals[i].GetDouble();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { Service.LogLine("series file unreadable, starting over: " + ex.Message); }
+            lastMinute = nowMin;
+        }
+
+        // Called every second by the sampler; takes a sample when a new minute has begun.
+        public static void Offer(Func<string, double?> lhm, Dictionary<string, double> ext)
+        {
+            if (sources.Length == 0) return;
+            long nowMin = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
+            if (nowMin == lastMinute) return;
+            lock (gate)
+            {
+                int shift = (int)Math.Min(Keep, Math.Max(1, nowMin - lastMinute));
+                foreach (var s in sources)
+                {
+                    var arr = data[s];
+                    Array.Copy(arr, shift, arr, 0, Keep - shift);
+                    for (int i = Keep - shift; i < Keep; i++) arr[i] = null;
+                    double? v = s.StartsWith("ext:", StringComparison.Ordinal) ? (ext.TryGetValue(s.Substring(4), out var e) ? e : (double?)null)
+                              : s.StartsWith("lhm:", StringComparison.Ordinal) ? lhm(s.Substring(4)) : null;
+                    arr[Keep - 1] = v;
+                }
+                lastMinute = nowMin;
+                if (nowMin % 5 == 0) { try { File.WriteAllBytes(file + ".tmp", Build(nowMin)); File.Move(file + ".tmp", file, true); } catch { } }
+            }
+        }
+
+        static byte[] Build(long nowMin)
+        {
+            var sb = new StringBuilder("{\"step\":60,\"end\":").Append((nowMin * 60).ToString(Inv)).Append(",\"data\":{");
+            bool first = true;
+            foreach (var kv in data)
+            {
+                if (!first) sb.Append(','); first = false;
+                sb.Append('"').Append(kv.Key).Append("\":[");
+                for (int i = 0; i < Keep; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    var v = kv.Value[i];
+                    sb.Append(v.HasValue ? Math.Round(v.Value, 2).ToString("R", Inv) : "null");
+                }
+                sb.Append(']');
+            }
+            return Encoding.UTF8.GetBytes(sb.Append("}}").ToString());
+        }
+
+        public static byte[] Json() { lock (gate) return Build(lastMinute < 0 ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60 : lastMinute); }
     }
 }
