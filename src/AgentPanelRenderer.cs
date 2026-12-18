@@ -21,6 +21,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Windows.Forms;
@@ -28,6 +29,42 @@ using SkiaSharp;
 
 namespace AgentPanel
 {
+    // ---------------------------------------------------------------------- language
+    // The panel's own words (not the titles and labels of the configuration, which are drawn as written) in
+    // English or Chinese, and dates in each one's way: "Friday · 18 Dec 2026" / "周五 · 2026年12月18日".
+    // "language": "en", "zh-CN", or "auto" (the default): Chinese when Windows' display language is Chinese.
+    public static class Lang
+    {
+        public static bool Zh { get; private set; }
+        static readonly Dictionary<string, (string en, string zh)> W = new Dictionary<string, (string, string)>
+        {
+            ["left7"] = ("7-day left", "7 天剩余"), ["h5"] = ("5 h", "5 小时"), ["d7"] = ("7 d", "7 天"), ["d30"] = ("30 d", "30 天"),
+            ["nodata"] = ("no data", "无数据"), ["no5h"] = ("no 5 h window", "无 5 小时窗口"),
+            ["used"] = ("used {0}%", "已用 {0}%"), ["resets"] = (" · resets {0}", " · {0} 重置"),
+            ["collecting"] = ("collecting…", "正在收集…"), ["peak"] = ("peak ", "峰值 "),
+            ["today"] = ("Today", "今天"), ["in"] = ("in", "输入"), ["out"] = ("out", "输出"), ["cache"] = ("cache", "缓存"),
+            ["notelevated"] = ("not elevated", "未提权"), ["offline"] = ("offline", "离线"),
+            ["fans"] = ("Fans", "风扇"), ["storage"] = ("Storage", "存储"),
+        };
+        static readonly string[] ZhDays = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+        static readonly CultureInfo EnGb = CultureInfo.GetCultureInfo("en-GB");
+
+        // "auto" or nothing: Windows' display language decides.
+        public static string Resolve(string language)
+        {
+            if (string.IsNullOrEmpty(language) || language.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                return CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-CN" : "en";
+            return language.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-CN" : "en";
+        }
+        public static void Set(string language) => Zh = Resolve(language) == "zh-CN";
+        public static string Get(string key) => W.TryGetValue(key, out var w) ? (Zh ? w.zh : w.en) : key;
+        public static string Weekday(DateTime d) => Zh ? ZhDays[(int)d.DayOfWeek] : d.ToString("dddd", EnGb);
+        public static string ShortWeekday(DateTime d) => Zh ? ZhDays[(int)d.DayOfWeek] : d.ToString("ddd", EnGb);
+        public static string Date(DateTime d, bool year) =>
+            Zh ? (year ? d.Year.ToString(CultureInfo.InvariantCulture) + "年" : "") + d.Month.ToString(CultureInfo.InvariantCulture) + "月" + d.Day.ToString(CultureInfo.InvariantCulture) + "日"
+               : d.ToString(year ? "d MMM yyyy" : "d MMM", EnGb);
+    }
+
     public sealed class State
     {
         public Dictionary<string, double> Lhm = new Dictionary<string, double>();
@@ -223,11 +260,111 @@ namespace AgentPanel
         }
     }
 
+    // Desktop mode: cards (each like a corner area: rings or a clock) on an ordinary screen, the main one by
+    // default, above other windows and click-through. Screen: "primary", a 1-based number in the order Windows
+    // lists the screens, or a device name such as \\.\DISPLAY2. Scale 0: the screen's own DPI scale.
+    // Arrangements ("arrange"), all inside the screen's working area (clear of the taskbar):
+    //   corners  each card in its "corner" (top_left, top_right, bottom_left, bottom_right); cards sharing a
+    //            corner stack inward from it; a card without one takes the next free corner
+    //   group    all cards together at group.at (one of the nine anchors), stacked group.direction
+    //            ("vertical" or "horizontal"), in list order
+    //   free     each card at its anchor "at" plus x, y: the distance in px from the anchor's edges (for a
+    //            centre anchor, the signed shift from the centre), before scaling
+    // The settings page reproduces Positions in JavaScript (web/settings.html, arrangeCards): change both.
+    public sealed class DesktopCard
+    {
+        public AreaDef Area = new AreaDef();
+        public string Corner = "", At = "bottom_right";
+        public double X = 12, Y = 12;
+    }
+    public sealed class DesktopDef
+    {
+        public bool Enabled, HideWhenFullscreen = true, Backdrop = true;
+        public string Screen = "primary", Hotkey = "", Arrange = "corners", GroupAt = "bottom_right", GroupDirection = "vertical";
+        public double Scale;
+        public int Margin = 12, Gap = 8;
+        public readonly List<DesktopCard> Cards = new List<DesktopCard>();
+        public const int CardW = 380, CardH = 120;
+        public static readonly string[] Anchors = { "top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right" };
+        static readonly string[] FreeOrder = { "bottom_right", "bottom_left", "top_right", "top_left" };
+
+        // Where one w x h block goes at an anchor inside a W x H area, m from the edges (centre anchors: centred).
+        static (double x, double y) Place(string at, double W, double H, double w, double h, double m)
+        {
+            double x = at.EndsWith("left") || at == "left" ? m : at.EndsWith("right") || at == "right" ? W - m - w : (W - w) / 2;
+            double y = at.StartsWith("top") ? m : at.StartsWith("bottom") ? H - m - h : (H - h) / 2;
+            return (x, y);
+        }
+
+        public static bool Shown(DesktopCard c) => c.Area.Type != "empty";
+
+        // The cards' top-left corners in pixels, relative to the working area (W x H pixels), at `scale`;
+        // one entry per card, in list order. An empty card takes no place: its entry is (NaN, NaN).
+        public List<(double x, double y)> Positions(double W, double H, double scale)
+        {
+            double cw = CardW * scale, ch = CardH * scale, m = Margin * scale, g = Gap * scale;
+            var pos = new List<(double, double)>();
+            var none = (double.NaN, double.NaN);
+            int n = Cards.Count(Shown);
+            if (Arrange == "group")
+            {
+                bool vert = GroupDirection != "horizontal";
+                double bw = vert ? cw : n * cw + Math.Max(0, n - 1) * g, bh = vert ? n * ch + Math.Max(0, n - 1) * g : ch;
+                var (bx, by) = Place(GroupAt, W, H, bw, bh, m);
+                int i = 0;
+                foreach (var c in Cards)
+                {
+                    if (!Shown(c)) { pos.Add(none); continue; }
+                    pos.Add(vert ? (bx, by + i * (ch + g)) : (bx + i * (cw + g), by));
+                    i++;
+                }
+                return pos;
+            }
+            if (Arrange == "free")
+            {
+                foreach (var c in Cards)
+                {
+                    if (!Shown(c)) { pos.Add(none); continue; }
+                    var (x, y) = Place(c.At, W, H, cw, ch, 0);
+                    x += (c.At.EndsWith("right") || c.At == "right" ? -1 : 1) * c.X * scale;
+                    y += (c.At.StartsWith("bottom") ? -1 : 1) * c.Y * scale;
+                    pos.Add((Math.Max(0, Math.Min(W - cw, x)), Math.Max(0, Math.Min(H - ch, y))));
+                }
+                return pos;
+            }
+            // corners
+            var corners = new List<string>();
+            var used = new HashSet<string>(Cards.Where(Shown).Select(c => c.Corner).Where(c => PageDef.Corners.Contains(c)));
+            int next = 0;
+            foreach (var c in Cards)
+            {
+                if (!Shown(c)) { corners.Add(null); continue; }
+                var k = PageDef.Corners.Contains(c.Corner) ? c.Corner : null;
+                if (k == null) { k = FreeOrder.FirstOrDefault(f => !used.Contains(f)) ?? FreeOrder[next++ % 4]; used.Add(k); }
+                corners.Add(k);
+            }
+            var count = new Dictionary<string, int>();
+            foreach (var k in corners)
+            {
+                if (k == null) { pos.Add(none); continue; }
+                count.TryGetValue(k, out var i); count[k] = i + 1;
+                var (x, y) = Place(k, W, H, cw, ch, m);
+                y += (k.StartsWith("bottom") ? -1 : 1) * i * (ch + g);
+                pos.Add((x, y));
+            }
+            return pos;
+        }
+    }
+
     public sealed class Layout
     {
         public readonly List<Column> Columns = new List<Column>();
         public readonly List<PageDef> Pages = new List<PageDef>();
         public readonly WallpaperEngine Wallpaper = new WallpaperEngine();
+        public readonly DesktopDef Desktop = new DesktopDef();
+        // "panel": { "screen": "auto" | n | "\\.\DISPLAYn" | "off" }: the screen the full-screen panel covers
+        public string PanelScreen = "auto";
+        public string Language = "auto";
         static readonly Dictionary<string, int> Widths = new Dictionary<string, int> { ["rings"] = 262, ["device"] = 368, ["clock_storage"] = 298 };
 
         static string S(JsonElement e, string n, string d = null) =>
@@ -279,6 +416,11 @@ namespace AgentPanel
                 layout.Columns.Add(col);
             }
             LoadPages(doc.RootElement, layout);
+            LoadDesktop(doc.RootElement, layout);
+            layout.Language = S(doc.RootElement, "language", "auto");
+            if (doc.RootElement.TryGetProperty("panel", out var pn) && pn.ValueKind == JsonValueKind.Object && pn.TryGetProperty("screen", out var ps))
+                layout.PanelScreen = ps.ValueKind == JsonValueKind.Number ? ps.GetInt32().ToString(CultureInfo.InvariantCulture)
+                                   : ps.ValueKind == JsonValueKind.String ? ps.GetString() : "auto";
             if (doc.RootElement.TryGetProperty("wallpaper_engine", out var we) && we.ValueKind == JsonValueKind.Object)
             {
                 layout.Wallpaper.Exe = S(we, "exe", ""); layout.Wallpaper.Monitor = (int)D(we, "monitor", -1);
@@ -301,6 +443,70 @@ namespace AgentPanel
             return layout;
         }
 
+        // "areas": { top_left, top_right, bottom_left, bottom_right: { type, title, items } } of a corners page
+        // or of "desktop".
+        static void ParseAreas(JsonElement owner, Dictionary<string, AreaDef> into)
+        {
+            if (!owner.TryGetProperty("areas", out var areas) || areas.ValueKind != JsonValueKind.Object) return;
+            foreach (var name in PageDef.Corners)
+            {
+                if (!areas.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Object) continue;
+                var area = new AreaDef { Type = S(a, "type", "empty"), Title = S(a, "title", "") };
+                foreach (var it in A(a, "items").Take(4)) area.Items.Add(ParseRing(it));
+                into[name] = area;
+            }
+        }
+
+        // "desktop": { enabled, screen, hotkey, arrange, group: { at, direction }, cards: [ { type, title, items,
+        // corner, at, x, y } ], hide_when_fullscreen, backdrop, scale, margin, gap }. Without "cards": its
+        // "areas" (as a corners page's, each in its corner), else those of the corners page named by "page",
+        // else of the first corners page.
+        static void LoadDesktop(JsonElement root, Layout layout)
+        {
+            var d = layout.Desktop;
+            if (!root.TryGetProperty("desktop", out var e) || e.ValueKind != JsonValueKind.Object) return;
+            d.Enabled = B(e, "enabled");
+            if (e.TryGetProperty("screen", out var sc))
+                d.Screen = sc.ValueKind == JsonValueKind.Number ? sc.GetInt32().ToString(CultureInfo.InvariantCulture)
+                         : sc.ValueKind == JsonValueKind.String ? sc.GetString() : "primary";
+            d.Hotkey = S(e, "hotkey", "");
+            d.HideWhenFullscreen = !(e.TryGetProperty("hide_when_fullscreen", out var hf) && hf.ValueKind == JsonValueKind.False);
+            d.Backdrop = !(e.TryGetProperty("backdrop", out var bd) && bd.ValueKind == JsonValueKind.False);
+            d.Scale = D(e, "scale", 0);
+            d.Margin = (int)D(e, "margin", 12);
+            d.Gap = (int)D(e, "gap", 8);
+            d.Arrange = S(e, "arrange", "corners");
+            if (d.Arrange != "group" && d.Arrange != "free") d.Arrange = "corners";
+            if (e.TryGetProperty("group", out var gr) && gr.ValueKind == JsonValueKind.Object)
+            {
+                d.GroupAt = S(gr, "at", "bottom_right"); d.GroupDirection = S(gr, "direction", "vertical");
+            }
+            if (!DesktopDef.Anchors.Contains(d.GroupAt)) d.GroupAt = "bottom_right";
+            if (e.TryGetProperty("cards", out var cards) && cards.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var c in cards.EnumerateArray())
+                {
+                    if (c.ValueKind != JsonValueKind.Object) continue;
+                    var card = new DesktopCard { Corner = S(c, "corner", ""), At = S(c, "at", "bottom_right"), X = D(c, "x", 12), Y = D(c, "y", 12) };
+                    if (!DesktopDef.Anchors.Contains(card.At)) card.At = "bottom_right";
+                    card.Area.Type = S(c, "type", "empty"); card.Area.Title = S(c, "title", "");
+                    foreach (var it in A(c, "items").Take(4)) card.Area.Items.Add(ParseRing(it));
+                    d.Cards.Add(card);
+                }
+                return;
+            }
+            var areas = new Dictionary<string, AreaDef>();
+            ParseAreas(e, areas);
+            if (areas.Count == 0)
+            {
+                var pageId = S(e, "page", "");
+                var src = layout.Pages.FirstOrDefault(p => p.Kind == "corners" && (pageId.Length == 0 || p.Id == pageId));
+                if (src != null) foreach (var kv in src.Areas) areas[kv.Key] = kv.Value;
+            }
+            foreach (var name in PageDef.Corners)
+                if (areas.TryGetValue(name, out var a)) d.Cards.Add(new DesktopCard { Area = a, Corner = name, At = name });
+        }
+
         // "pages": [ { id, title, hotkey, layout, enabled, areas } ]. Without it there is one page: the columns.
         static void LoadPages(JsonElement root, Layout layout)
         {
@@ -314,14 +520,7 @@ namespace AgentPanel
                     Kind = S(p, "layout", "columns"),
                     Enabled = !(p.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False),
                 };
-                if (page.Kind == "corners" && p.TryGetProperty("areas", out var areas) && areas.ValueKind == JsonValueKind.Object)
-                    foreach (var name in PageDef.Corners)
-                    {
-                        if (!areas.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Object) continue;
-                        var area = new AreaDef { Type = S(a, "type", "empty"), Title = S(a, "title", "") };
-                        foreach (var it in A(a, "items").Take(4)) area.Items.Add(ParseRing(it));
-                        page.Areas[name] = area;
-                    }
+                if (page.Kind == "corners") ParseAreas(p, page.Areas);
                 if (page.Kind == "agents")
                 {
                     foreach (var g in A(p, "agents").Take(4))
@@ -520,6 +719,7 @@ namespace AgentPanel
         public Panel(Layout layout, Feed feed)
         {
             this.layout = layout; this.feed = feed;
+            Lang.Set(layout.Language);
             FanRects = layout.Columns.Where(c => c.Type == "device" && (c.CardFan != null || c.Fans.Count > 0))
                 .Select(c => c.CardFan != null ? new SKRectI(c.X + 180, 258, c.X + 354, 310) : new SKRectI(c.X + 190, 258, c.X + 346, 306))
                 .ToArray();
@@ -755,7 +955,7 @@ namespace AgentPanel
         {
             int x = col.X;
             Text(col.Title, x + 20, 24, 24, White, 500);
-            if (col.Offline != null && V(col.Offline) == 0) Text("offline", x + 242, 30, 15, SKColor.Parse("#FF6A3D"), 400, "right");
+            if (col.Offline != null && V(col.Offline) == 0) Text(Lang.Get("offline"), x + 242, 30, 15, SKColor.Parse("#FF6A3D"), 400, "right");
             var at = new[] { (x + 20, 86), (x + 142, 86), (x + 20, 262), (x + 142, 262) };
             for (int i = 0; i < 4; i++)
                 if (col.Cells[i] != null) DrawCell("c" + n + "." + i, col.Cells[i], at[i].Item1, at[i].Item2);
@@ -799,7 +999,7 @@ namespace AgentPanel
             if (col.CardFan != null)
             {
                 var rpm = V(col.CardFan);
-                Text("Fans", x0 + 184, 310, 16, Dim);
+                Text(Lang.Get("fans"), x0 + 184, 310, 16, Dim);
                 Text(rpm == null ? "–" : F(rpm.Value, 0) + " RPM", x0 + 350, 308, 18, White, 400, "right");
             }
             for (int k = 0; k < col.Fans.Count; k++)
@@ -814,12 +1014,12 @@ namespace AgentPanel
         {
             int xr = col.X;
             var d = DateTime.Now;
-            Text(d.ToString("dddd", EnGb), xr + 22, 17, 20, Light);
-            Text(d.ToString("d MMM yyyy", EnGb), xr + 22, 43, 20, Light);
+            Text(Lang.Weekday(d), xr + 22, 17, 20, Light);
+            Text(Lang.Date(d, !Lang.Zh), xr + 22, 43, 20, Light);
             Text(d.ToString("HH:mm", EnGb), xr + 276, 15, 44, White, 400, "right");
             var disks = st.Disks;
             int y, step;
-            if (disks.Count <= 4) { Text("Storage", xr + 22, 102, 26, White, 500); y = 150; step = 78; }
+            if (disks.Count <= 4) { Text(Lang.Get("storage"), xr + 22, 102, 26, White, 500); y = 150; step = 78; }
             else if (disks.Count == 5) { y = 112; step = 70; }
             else { y = 108; step = 352 / disks.Count; }
             foreach (var (label, id) in disks)
@@ -892,10 +1092,10 @@ namespace AgentPanel
             Text(a.Name, x0, 24, 24, White, 500);
             if (a.Org.Length > 0) Text(a.Org, x0 + Font(500, 24, HasCjk(a.Name)).MeasureText(a.Name) + 10, 33, 14, Faint);
             var l7 = V(a.Left7);
-            Text("7-day left", x0, 64, 14, Dim);
+            Text(Lang.Get("left7"), x0, 64, 14, Dim);
             Text(l7 == null ? "–" : F(l7.Value, 0) + "%", x0 + w, 58, 46, l7 == null ? Faint : QuotaColor(l7.Value / 100), 700, "right");
-            WindowRow("5 h", x0, 122, w, V(a.Left5), V(a.Window5), V(a.Reset5), false, "a" + i + "5");
-            WindowRow("7 d", x0, 166, w, l7, V(a.WeekLeft), V(a.Reset7), true, "a" + i + "7");
+            WindowRow(Lang.Get("h5"), x0, 122, w, V(a.Left5), V(a.Window5), V(a.Reset5), false, "a" + i + "5");
+            WindowRow(Lang.Get("d7"), x0, 166, w, l7, V(a.WeekLeft), V(a.Reset7), true, "a" + i + "7");
             DrawAgentChart(x0, 222, w, 150, a, series);
         }
 
@@ -904,14 +1104,14 @@ namespace AgentPanel
         {
             Text(label, x, y, 16, Light, 600);
             string info;
-            if (left == null) info = week ? "no data" : "no 5 h window";
+            if (left == null) info = week ? Lang.Get("nodata") : Lang.Get("no5h");
             else
             {
-                info = "used " + F(100 - left.Value, 0) + "%";
+                info = string.Format(Lang.Get("used"), F(100 - left.Value, 0));
                 if (reset != null)
                 {
                     var t = DateTimeOffset.FromUnixTimeSeconds((long)reset.Value).ToLocalTime();
-                    info += " · resets " + t.ToString(week ? "ddd HH:mm" : "HH:mm", EnGb);
+                    info += string.Format(Lang.Get("resets"), week ? Lang.ShortWeekday(t.DateTime) + " " + t.ToString("HH:mm", EnGb) : t.ToString("HH:mm", EnGb));
                 }
             }
             Text(info, x + w, y + 2, 14, left == null ? Faint : Dim, 400, "right");
@@ -935,10 +1135,10 @@ namespace AgentPanel
             else if (a.ChartUsage != null && st.UsageRate.TryGetValue(a.ChartUsage, out var rate) && rate.Any(v => v > 0))
             { vals = rate; percent = false; }
             Text(a.ChartTitle, x + 10, y + 6, 12, Faint);
-            if (vals == null) { Text(a.ChartSeries != null || a.ChartUsage != null ? "collecting…" : "", x + w / 2, y + h / 2 - 8, 13, Faint, 400, "center"); return; }
+            if (vals == null) { Text(a.ChartSeries != null || a.ChartUsage != null ? Lang.Get("collecting") : "", x + w / 2, y + h / 2 - 8, 13, Faint, 400, "center"); return; }
             float x0 = x + 10, x1 = x + w - 10, yb = y + h - 12, yt = y + 30;
             double hi = percent ? 100 : Math.Max(1, vals.Where(v => !double.IsNaN(v)).DefaultIfEmpty(1).Max());
-            if (!percent) Text("peak " + Tok(hi), x1, y + 6, 12, Faint, 400, "right");
+            if (!percent) Text(Lang.Get("peak") + Tok(hi), x1, y + 6, 12, Faint, 400, "right");
             using var line = new SKPath();
             using var area = new SKPath();
             bool open = false; float lastX = 0;
@@ -981,14 +1181,14 @@ namespace AgentPanel
             {
                 double? U(string k) => st.Get("usage:" + f.Usage + "." + k);
                 string T(string k) { var v = U(k); return v == null ? "–" : Tok(v.Value); }
-                x = Seg(x, by, "Today", T("today"), 19, 700);
-                x = Seg(x, by, "7 d", T("d7"), 19, 700);
-                x = Seg(x, by, "30 d", T("d30"), 19, 700);
+                x = Seg(x, by, Lang.Get("today"), T("today"), 19, 700);
+                x = Seg(x, by, Lang.Get("d7"), T("d7"), 19, 700);
+                x = Seg(x, by, Lang.Get("d30"), T("d30"), 19, 700);
                 if (f.Detail)
                 {
-                    x = Seg(x, by + 3, "in", T("today_in"), 15, 400);
-                    x = Seg(x, by + 3, "out", T("today_out"), 15, 400);
-                    Seg(x, by + 3, "cache", T("today_cache"), 15, 400);
+                    x = Seg(x, by + 3, Lang.Get("in"), T("today_in"), 15, 400);
+                    x = Seg(x, by + 3, Lang.Get("out"), T("today_out"), 15, 400);
+                    Seg(x, by + 3, Lang.Get("cache"), T("today_cache"), 15, 400);
                 }
             }
             else
@@ -1004,7 +1204,7 @@ namespace AgentPanel
         {
             int x = DevX;
             var d = DateTime.Now;
-            Text(d.ToString("dddd · d MMM", EnGb), x + 20, 22, 16, Light);
+            Text(Lang.Weekday(d) + " · " + Lang.Date(d, false), x + 20, 22, 16, Light);
             Text(d.ToString("HH:mm", EnGb), x + 332, 12, 36, White, 400, "right");
             float y = 74;
             for (int i = 0; i < p.Devices.Count; i++)
@@ -1042,18 +1242,30 @@ namespace AgentPanel
         static readonly SKColor OverlayTrack = new SKColor(255, 255, 255, 56), OverlayText = new SKColor(255, 255, 255, 220);
 
         // One corner area into a transparent w x h canvas: no background, a soft drop shadow under every
-        // mark so it reads on any wallpaper. rightSide right-aligns the clock.
-        public void DrawCorner(SKCanvas canvas, AreaDef a, bool rightSide, int w, int h)
+        // mark so it reads on any wallpaper. rightSide right-aligns the clock. backdrop: a dark rounded card
+        // under it (desktop mode, where windows of any colour lie behind), with a red dot in its top right
+        // corner while the data is stale.
+        public void DrawCorner(SKCanvas canvas, AreaDef a, bool rightSide, int w, int h, bool backdrop = false)
         {
             c = canvas; dt = 1;
             lock (feed.Lock) st = feed.Current ?? new State();
             c.Clear(SKColors.Transparent);
+            if (backdrop)
+            {
+                var card = new SKRect(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+                fill.Shader = null; fill.Color = new SKColor(16, 17, 21, 214);
+                c.DrawRoundRect(card, 16, 16, fill);
+                stroke.Shader = null; stroke.Color = new SKColor(255, 255, 255, 22); stroke.StrokeWidth = 1;
+                c.DrawRoundRect(card, 16, 16, stroke);
+                if (!feed.Fixed && (DateTime.UtcNow - feed.LastOk).TotalSeconds > 5)
+                { fill.Color = SKColor.Parse("#FF3B3B"); c.DrawCircle(w - 14, 14, 4, fill); }
+            }
             using var shadow = new SKPaint { ImageFilter = SKImageFilter.CreateDropShadow(0, 1, 1.6f, 1.6f, new SKColor(0, 0, 0, 200)) };
             c.SaveLayer(shadow);
             if (a.Type == "clock")
             {
                 var d = DateTime.Now;
-                string time = d.ToString("HH:mm", EnGb), date = d.ToString("dddd · d MMM yyyy", EnGb);
+                string time = d.ToString("HH:mm", EnGb), date = Lang.Weekday(d) + " · " + Lang.Date(d, true);
                 if (rightSide) { Text(time, w - 24, 12, 54, White, 300, "right"); Text(date, w - 26, 80, 16, OverlayText, 400, "right"); }
                 else { Text(time, 24, 12, 54, White, 300); Text(date, 28, 80, 16, OverlayText); }
             }
@@ -1099,7 +1311,7 @@ namespace AgentPanel
         void DrawHealth()
         {
             bool stale = !feed.Fixed && (DateTime.UtcNow - feed.LastOk).TotalSeconds > 5;
-            string msg = stale ? "no data" : (!st.Elevated ? "not elevated" : "");
+            string msg = stale ? Lang.Get("nodata") : (!st.Elevated ? Lang.Get("notelevated") : "");
             if (msg.Length == 0) return;
             var side = layout.Columns.LastOrDefault(c => c.Type == "clock_storage");
             float right = side != null ? side.X + 290 : W - 30;
@@ -1310,15 +1522,22 @@ namespace AgentPanel
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
 
         public readonly string Corner;
-        public readonly int AreaW, AreaH;
+        public readonly int AreaW, AreaH;            // pixels on the screen
+        public readonly int LogicalW, LogicalH;      // the canvas's units (AreaW = LogicalW * scale)
+        public readonly float Scale;
+        readonly bool topmost;
         readonly IntPtr memDc, dib, oldObj;
         readonly SKBitmap bmp;
         public readonly SKCanvas Canvas;
         public System.Drawing.Point ScreenPos;
 
-        public CornerWindow(string corner, int w, int h)
+        // w x h in canvas units, drawn at `scale` pixels per unit (a desktop at 150 % uses 1.5); topmost keeps
+        // it above other windows (desktop mode).
+        public CornerWindow(string corner, int w, int h, float scale = 1, bool topmost = false)
         {
-            Corner = corner; AreaW = w; AreaH = h;
+            Corner = corner; LogicalW = w; LogicalH = h; Scale = scale; this.topmost = topmost;
+            w = (int)Math.Round(w * scale); h = (int)Math.Round(h * scale);
+            AreaW = w; AreaH = h;
             Text = "Agent Panel " + corner;
             FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false;
             Size = new System.Drawing.Size(w, h);
@@ -1329,6 +1548,7 @@ namespace AgentPanel
             bmp = new SKBitmap();
             bmp.InstallPixels(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul), bits, w * 4);
             Canvas = new SKCanvas(bmp);
+            if (scale != 1) Canvas.Scale(scale);
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -1341,12 +1561,13 @@ namespace AgentPanel
                 cp.ExStyle |= 0x20;          // WS_EX_TRANSPARENT: clicks go through to what is below
                 cp.ExStyle |= 0x80;          // WS_EX_TOOLWINDOW: not in Alt-Tab
                 cp.ExStyle |= 0x08000000;    // WS_EX_NOACTIVATE
+                if (topmost) cp.ExStyle |= 0x8;   // WS_EX_TOPMOST
                 return cp;
             }
         }
 
-        // Push the canvas to the screen at ScreenPos.
-        public void Present()
+        // Push the canvas to the screen at ScreenPos; alpha below 255 fades the whole window.
+        public void Present(byte alpha = 255)
         {
             Canvas.Flush();
             var screen = GetDC(IntPtr.Zero);
@@ -1355,7 +1576,7 @@ namespace AgentPanel
                 var pt = new POINT { X = ScreenPos.X, Y = ScreenPos.Y };
                 var size = new SIZE { CX = AreaW, CY = AreaH };
                 var src = new POINT();
-                var blend = new BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+                var blend = new BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = alpha, AlphaFormat = 1 };
                 UpdateLayeredWindow(Handle, screen, ref pt, ref size, memDc, ref src, 0, ref blend, 2);   // ULW_ALPHA
             }
             finally { ReleaseDC(IntPtr.Zero, screen); }
@@ -1368,6 +1589,161 @@ namespace AgentPanel
             if (disposing) { Canvas.Dispose(); bmp.Dispose(); }
             SelectObject(memDc, oldObj); DeleteObject(dib); DeleteDC(memDc);
             base.Dispose(disposing);
+        }
+    }
+
+    // ---------------------------------------------------------------------- desktop mode
+    // The desktop cards on an ordinary screen's working area (clear of the taskbar), placed by
+    // DesktopDef.Positions, one click-through window each, above other windows. Checked 5 times a second,
+    // redrawn once a second: hidden while desktop.off exists in the log folder (the tray's toggle and hotkey
+    // write it), while the screen is missing, and, with hide_when_fullscreen, while a full-screen window (a
+    // game, a video) is in front on that screen. A card under the mouse fades almost out, so what lies below
+    // it can be read.
+    public sealed class DesktopOverlay : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmon, int type, out uint dpiX, out uint dpiY);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        readonly Panel panel;
+        readonly DesktopDef def;
+        readonly string offFile;
+        readonly Action<string> log;
+        readonly List<(CornerWindow w, DesktopCard card)> windows = new List<(CornerWindow, DesktopCard)>();
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 200 };
+        string screenName; float scale; string why = "";
+        System.Drawing.Rectangle workNow;
+        List<(double x, double y)> placed = new List<(double, double)>();
+        DateTime lastDraw = DateTime.MinValue;
+
+        public DesktopOverlay(Panel panel, DesktopDef def, string offFile, Action<string> log)
+        {
+            this.panel = panel; this.def = def; this.offFile = offFile; this.log = log;
+            timer.Tick += (s, e) => { try { Tick(); } catch (Exception ex) { log("desktop: " + ex.Message); } };
+            log($"desktop mode on: screen {def.Screen}, {def.Cards.Count(DesktopDef.Shown)} cards, arranged {def.Arrange}");
+        }
+
+        // The screens as the settings page needs them (to draw the chosen screen and place cards on it), into
+        // screens.json in the log folder; the data service serves it as /api/screens.
+        public static void WriteScreens(string path, Action<string> log)
+        {
+            try
+            {
+                var sb = new StringBuilder("[");
+                var all = Screen.AllScreens;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var s = all[i]; var b = s.Bounds; var w = s.WorkingArea;
+                    if (i > 0) sb.Append(',');
+                    sb.Append("{\"number\":").Append(i + 1).Append(",\"name\":").Append(JsonSerializer.Serialize(s.DeviceName))
+                      .Append(",\"primary\":").Append(s.Primary ? "true" : "false")
+                      .Append(",\"bounds\":[").Append(b.X).Append(',').Append(b.Y).Append(',').Append(b.Width).Append(',').Append(b.Height).Append(']')
+                      .Append(",\"work\":[").Append(w.X).Append(',').Append(w.Y).Append(',').Append(w.Width).Append(',').Append(w.Height).Append(']')
+                      .Append(",\"scale\":").Append(DpiScale(s).ToString("0.###", CultureInfo.InvariantCulture)).Append('}');
+                }
+                var tmp = path + ".tmp";
+                File.WriteAllText(tmp, sb.Append(']').ToString());
+                File.Move(tmp, path, true);
+            }
+            catch (Exception ex) { log("screens.json not written: " + ex.Message); }
+        }
+
+        public void Start() { Tick(); timer.Start(); }
+
+        Screen FindScreen()
+        {
+            var all = Screen.AllScreens;
+            var s = def.Screen ?? "primary";
+            if (s.Length == 0 || s.Equals("primary", StringComparison.OrdinalIgnoreCase)) return Screen.PrimaryScreen;
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)) return n >= 1 && n <= all.Length ? all[n - 1] : null;
+            return all.FirstOrDefault(x => x.DeviceName.Equals(s, StringComparison.OrdinalIgnoreCase));
+        }
+
+        static float DpiScale(Screen s)
+        {
+            try
+            {
+                var c = s.Bounds;
+                var mon = MonitorFromPoint(new POINT { X = c.X + c.Width / 2, Y = c.Y + c.Height / 2 }, 2);   // MONITOR_DEFAULTTONEAREST
+                if (GetDpiForMonitor(mon, 0, out var dx, out _) == 0 && dx > 0) return dx / 96f;            // MDT_EFFECTIVE_DPI
+            }
+            catch { }
+            return 1;
+        }
+
+        // A window in front that covers the whole screen (not the desktop or the taskbar).
+        static bool FullscreenOn(Screen s)
+        {
+            var h = GetForegroundWindow();
+            if (h == IntPtr.Zero || !GetWindowRect(h, out var r)) return false;
+            var cls = new StringBuilder(64);
+            GetClassName(h, cls, cls.Capacity);
+            var name = cls.ToString();
+            if (name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd") return false;
+            var b = s.Bounds;
+            return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+        }
+
+        void Hide(string reason)
+        {
+            foreach (var (w, _) in windows) if (w.Visible) w.Hide();
+            if (why != reason) { why = reason; log("desktop: hidden (" + reason + ")"); }
+        }
+
+        void Tick()
+        {
+            if (File.Exists(offFile)) { Hide("turned off"); return; }
+            var screen = FindScreen();
+            if (screen == null) { Hide("no screen " + def.Screen); return; }
+            if (def.HideWhenFullscreen && FullscreenOn(screen)) { Hide("full-screen window"); return; }
+            float sc = def.Scale > 0 ? (float)def.Scale : DpiScale(screen);
+            var wa = screen.WorkingArea;
+            if (windows.Count == 0 || screen.DeviceName != screenName || Math.Abs(sc - scale) > 0.01 || wa != workNow)
+            {
+                if (windows.Count == 0 || screen.DeviceName != screenName || Math.Abs(sc - scale) > 0.01)
+                {
+                    foreach (var (w, _) in windows) { w.Hide(); w.Dispose(); }
+                    windows.Clear();
+                    for (int i = 0; i < def.Cards.Count; i++)
+                        if (DesktopDef.Shown(def.Cards[i]))
+                            windows.Add((new CornerWindow("card" + i, DesktopDef.CardW, DesktopDef.CardH, sc, topmost: true), def.Cards[i]));
+                    log($"desktop: {windows.Count} cards on {screen.DeviceName} at scale {sc:0.##}, arranged {def.Arrange}");
+                }
+                screenName = screen.DeviceName; scale = sc; workNow = wa;
+                var all = def.Positions(wa.Width, wa.Height, sc);
+                placed = def.Cards.Select((c, i) => all[i]).ToList();
+            }
+            bool redraw = (DateTime.UtcNow - lastDraw).TotalSeconds >= 0.95;
+            if (redraw) lastDraw = DateTime.UtcNow;
+            var mouse = Cursor.Position;
+            foreach (var (w, card) in windows)
+            {
+                var p = placed[def.Cards.IndexOf(card)];
+                int x = wa.Left + (int)Math.Round(p.x), y = wa.Top + (int)Math.Round(p.y);
+                w.ScreenPos = new System.Drawing.Point(x, y);
+                // a clock in the right half of the screen is right-aligned in its card
+                bool right = p.x + w.AreaW / 2.0 > wa.Width / 2.0;
+                if (redraw || !w.Visible) panel.DrawCorner(w.Canvas, card.Area, right, w.LogicalW, w.LogicalH, def.Backdrop);
+                if (!w.Visible) w.Show();
+                // under the mouse it fades almost out, so what lies below can be seen (clicks already pass through)
+                bool hover = new System.Drawing.Rectangle(x, y, w.AreaW, w.AreaH).Contains(mouse);
+                w.Present(hover ? (byte)36 : (byte)255);
+                // stay above windows that were made topmost after this one (SWP_NOMOVE|NOSIZE|NOACTIVATE)
+                SetWindowPos(w.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013);
+            }
+            if (why != "") { why = ""; log("desktop: shown"); }
+        }
+
+        public void Dispose()
+        {
+            timer.Stop(); timer.Dispose();
+            foreach (var (w, _) in windows) { w.Hide(); w.Dispose(); }
+            windows.Clear();
         }
     }
 
@@ -1389,6 +1765,8 @@ namespace AgentPanel
         PageDef page;
         readonly List<CornerWindow> corners = new List<CornerWindow>();
         Screen screenNow;
+        DesktopOverlay desktop;
+        readonly string desktopOff, screensFile;
 
         readonly Feed feed;
         readonly string configPath;
@@ -1403,6 +1781,7 @@ namespace AgentPanel
             previewRequest = Path.Combine(logDir, "preview.request");
             previewPng = Path.Combine(logDir, "preview.png");
             pageFile = Path.Combine(logDir, "page.txt");
+            desktopOff = Path.Combine(logDir, "desktop.off");
             Text = "Agent Panel";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -1414,7 +1793,9 @@ namespace AgentPanel
             canvas = new SKCanvas(fb);
             tick.Tick += (s, e) => Frame();
             place.Tick += (s, e) => { Place(); if (page != null) layout.Wallpaper.Show(OnCorners, log); };
-            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => { log("display settings changed"); Place(); };
+            screensFile = Path.Combine(logDir, "screens.json");
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) =>
+            { log("display settings changed"); Place(); DesktopOverlay.WriteScreens(screensFile, log); };
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -1436,6 +1817,18 @@ namespace AgentPanel
             Place();
             Frame();
             tick.Start(); place.Start();
+            DesktopOverlay.WriteScreens(screensFile, log);
+            if (layout.Desktop.Enabled)
+            {
+                desktop = new DesktopOverlay(panel, layout.Desktop, desktopOff, log);
+                desktop.Start();
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            desktop?.Dispose();
+            base.OnFormClosed(e);
         }
 
         // ------------------------------------------------------------------ pages
@@ -1474,15 +1867,39 @@ namespace AgentPanel
             Place();
         }
 
-        // Cover the 1920x480 screen with the panel, or place the corner windows on it; hide everything when
-        // the screen is not attached.
+        // The screen the panel covers ("panel.screen"): "auto" the 1920x480 one, a 1-based number in the order
+        // Windows lists the screens, a device name such as \\.\DISPLAY3, or "off" for none.
+        Screen PanelScreen()
+        {
+            var s = layout.PanelScreen ?? "auto";
+            var all = Screen.AllScreens;
+            if (s.Equals("off", StringComparison.OrdinalIgnoreCase)) return null;
+            if (s.Length == 0 || s.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                return all.FirstOrDefault(x => x.Bounds.Width == Panel.W && x.Bounds.Height == Panel.H);
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)) return n >= 1 && n <= all.Length ? all[n - 1] : null;
+            return all.FirstOrDefault(x => x.DeviceName.Equals(s, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Where the 1920x480 frame goes in the window: the whole window on a 1920x480 screen; on any other,
+        // scaled to the screen's width (or height, whichever fits) and centred, the rest black.
+        System.Drawing.Rectangle dest = new System.Drawing.Rectangle(0, 0, Panel.W, Panel.H);
+        bool Scaled => dest.Width != Panel.W || dest.Height != Panel.H || dest.X != 0 || dest.Y != 0;
+        System.Drawing.Rectangle ToWindow(System.Drawing.Rectangle r)
+        {
+            if (!Scaled) return r;
+            double k = (double)dest.Width / Panel.W;
+            return System.Drawing.Rectangle.Inflate(new System.Drawing.Rectangle(dest.X + (int)(r.X * k), dest.Y + (int)(r.Y * k), (int)Math.Ceiling(r.Width * k), (int)Math.Ceiling(r.Height * k)), 2, 2);
+        }
+
+        // Cover the panel's screen with the panel, or place the corner windows on it; hide everything when
+        // there is no such screen (not attached, or "off").
         void Place()
         {
-            var screen = Screen.AllScreens.FirstOrDefault(s => s.Bounds.Width == Panel.W && s.Bounds.Height == Panel.H);
+            var screen = PanelScreen();
             screenNow = screen;
             if (screen == null)
             {
-                if (Visible) { Hide(); log("no 1920x480 screen: hidden"); }
+                if (Visible) { Hide(); log("panel screen " + layout.PanelScreen + " not there (or off): hidden"); }
                 foreach (var w in corners) w.Hide();
                 return;
             }
@@ -1499,7 +1916,15 @@ namespace AgentPanel
                 }
                 return;
             }
-            if (Bounds != b) { Bounds = b; log($"placed on {screen.DeviceName} at {b.X},{b.Y}"); }
+            if (Bounds != b)
+            {
+                Bounds = b;
+                double k = Math.Min((double)b.Width / Panel.W, (double)b.Height / Panel.H);
+                int w = (int)Math.Round(Panel.W * k), h = (int)Math.Round(Panel.H * k);
+                dest = new System.Drawing.Rectangle((b.Width - w) / 2, (b.Height - h) / 2, w, h);
+                log($"placed on {screen.DeviceName} at {b.X},{b.Y}" + (Scaled ? $", drawn at {w}x{h}" : ""));
+                Invalidate();
+            }
             if (!Visible) Show();
         }
 
@@ -1537,6 +1962,8 @@ namespace AgentPanel
                     catch (Exception ex) { badStamp = stamp; log("configuration changed but does not load, kept the old one: " + ex.Message); }
                 }
             }
+            // no bar screen (a machine that uses desktop mode alone, or the screen is off): nothing to draw here
+            if (screenNow == null) return;
             if (OnCorners)
             {
                 // nothing moves on a corners page: once a second is enough
@@ -1567,7 +1994,7 @@ namespace AgentPanel
                 panel.DrawFans(canvas, now - lastFan);
                 lastFan = now;
                 canvas.Flush();
-                foreach (var r in panel.FanRects) Invalidate(new System.Drawing.Rectangle(r.Left, r.Top, r.Width, r.Height));
+                foreach (var r in panel.FanRects) Invalidate(ToWindow(new System.Drawing.Rectangle(r.Left, r.Top, r.Width, r.Height)));
             }
         }
 
@@ -1597,10 +2024,24 @@ namespace AgentPanel
         {
             var g = e.Graphics;
             g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
             var r = e.ClipRectangle;
-            g.DrawImage(gdi, r, r, System.Drawing.GraphicsUnit.Pixel);
+            if (!Scaled)
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.DrawImage(gdi, r, r, System.Drawing.GraphicsUnit.Pixel);
+                return;
+            }
+            // another screen: the frame scaled into `dest`, black around it
+            using (var black = new System.Drawing.SolidBrush(System.Drawing.Color.Black))
+            {
+                var bars = new System.Drawing.Region(r);
+                bars.Exclude(dest);
+                g.FillRegion(black, bars);
+                bars.Dispose();
+            }
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            g.DrawImage(gdi, dest, new System.Drawing.Rectangle(0, 0, Panel.W, Panel.H), System.Drawing.GraphicsUnit.Pixel);
         }
 
         protected override void OnMouseEnter(EventArgs e) { Cursor.Hide(); base.OnMouseEnter(e); }
