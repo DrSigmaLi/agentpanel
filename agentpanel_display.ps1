@@ -6,7 +6,8 @@
 .DESCRIPTION
   (no switch)    run the renderer window in this process until it is closed
   -Png <path>    draw one frame to a PNG, no window: from the running service, or with -State from a
-                 state file (examples\demo_state.json draws the screenshot in the README)
+                 state file (examples\demo_state.json draws the screenshot in the README). -Page <id>
+                 picks the page; a "corners" page is drawn over a neutral stand-in for the wallpaper
   -Watch         run the controller: the tray icon and menu, and the watcher that starts the renderer
                  (this script with no switch, in a child process) once the data service answers and
                  restarts it when it exits. This is what the "display" scheduled task runs.
@@ -26,6 +27,7 @@ param(
     [string] $Config,
     [string] $Png,
     [string] $State,
+    [string] $Page = '',
     [int] $Polls = 3,
     [switch] $Watch
 )
@@ -41,7 +43,7 @@ if ($Watch) {
     $refs = @('System.Windows.Forms', 'System.Windows.Forms.Primitives', 'System.Drawing', 'System.Drawing.Common',
               'System.Drawing.Primitives', 'System.Private.Windows.GdiPlus', 'System.Private.Windows.Core',
               'System.ComponentModel.Primitives', 'System.Net.Http', 'System.Net.Primitives', 'System.Management',
-              'System.Collections', 'System.Linq', 'System.Runtime.InteropServices', 'System.Threading',
+              'System.Text.Json', 'System.Memory', 'System.Collections', 'System.Linq', 'System.Runtime.InteropServices', 'System.Threading',
               'System.Threading.Thread', 'System.Threading.Tasks', 'System.Diagnostics.Process', 'System.Private.CoreLib')
     try {
         $null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelControl.cs') 'AgentPanelControl' $refs $cfg.paths.build
@@ -69,7 +71,7 @@ $dll = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelRenderer.cs'
 if ($Png) {
     $out = [IO.Path]::GetFullPath($Png, (Get-Location).Path)
     $statePath = if ($State) { (Resolve-Path -LiteralPath $State).Path } else { '' }
-    [AgentPanel.Program]::RenderPng($Url, $cfg.file, $statePath, $out, $Polls)
+    [AgentPanel.Program]::RenderPng($Url, $cfg.file, $statePath, $out, $Polls, $Page)
     return
 }
 Write-PanelLog $RendererLog ('pid {0}: loaded {1} after {2} ms' -f $PID, (Split-Path $dll -Leaf), $startClock.ElapsedMilliseconds)

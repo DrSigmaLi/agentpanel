@@ -84,9 +84,37 @@ namespace AgentPanel
         public List<Fan> Fans = new List<Fan>();
     }
 
+    // A page: what the bar screen shows. "columns" is the full-screen panel of the configuration's
+    // "columns"; "corners" hides the panel (so the desktop wallpaper shows, e.g. Wallpaper Engine's) and
+    // draws up to four small transparent areas in the screen's corners. Pages are switched by writing a
+    // page id to page.txt in the log folder (the tray controller does that, from its menu and hotkeys).
+    public sealed class PageDef
+    {
+        public string Id = "", Title = "", Hotkey = "", Kind = "columns";
+        public bool Enabled = true;
+        public readonly Dictionary<string, AreaDef> Areas = new Dictionary<string, AreaDef>();
+        public static readonly string[] Corners = { "top_left", "top_right", "bottom_left", "bottom_right" };
+        public static bool Supported(string kind) => kind == "columns" || kind == "corners";
+    }
+    // One corner area: "empty" (no window), "clock", or "rings" (a title and up to four rings).
+    public sealed class AreaDef
+    {
+        public string Type = "empty", Title = "";
+        public readonly List<RingItem> Items = new List<RingItem>();
+    }
+    // A ring in a corner area: "value" fills it (min..max) and is printed in it; style "quota" colours it
+    // red (empty) to green (full); "sub" is a temperature appended to the label ("CPU 69°").
+    public sealed class RingItem
+    {
+        public string Label = "", Value, Unit = "", Style = "", Sub;
+        public int Decimals;
+        public double Min, Max = 100;
+    }
+
     public sealed class Layout
     {
         public readonly List<Column> Columns = new List<Column>();
+        public readonly List<PageDef> Pages = new List<PageDef>();
         static readonly Dictionary<string, int> Widths = new Dictionary<string, int> { ["rings"] = 262, ["device"] = 368, ["clock_storage"] = 298 };
 
         static string S(JsonElement e, string n, string d = null) =>
@@ -137,7 +165,9 @@ namespace AgentPanel
                 }
                 layout.Columns.Add(col);
             }
-            if (layout.Columns.Count == 0) throw new InvalidDataException("the configuration has no columns");
+            LoadPages(doc.RootElement, layout);
+            if (layout.Columns.Count == 0 && layout.Pages.Any(p => p.Kind == "columns" && p.Enabled))
+                throw new InvalidDataException("the configuration has no columns");
             // Columns without an "x": with none given, spread evenly between 16 px margins; otherwise each
             // placed 14 px after the one before.
             var cols = layout.Columns;
@@ -151,6 +181,37 @@ namespace AgentPanel
                 for (int i = 0; i < cols.Count; i++)
                     if (cols[i].X < 0) cols[i].X = i == 0 ? 16 : cols[i - 1].X + cols[i - 1].Width + 14;
             return layout;
+        }
+
+        // "pages": [ { id, title, hotkey, layout, enabled, areas } ]. Without it there is one page: the columns.
+        static void LoadPages(JsonElement root, Layout layout)
+        {
+            int n = 0;
+            foreach (var p in A(root, "pages"))
+            {
+                n++;
+                var page = new PageDef
+                {
+                    Id = S(p, "id", "page" + n), Title = S(p, "title", ""), Hotkey = S(p, "hotkey", ""),
+                    Kind = S(p, "layout", "columns"),
+                    Enabled = !(p.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False),
+                };
+                if (page.Kind == "corners" && p.TryGetProperty("areas", out var areas) && areas.ValueKind == JsonValueKind.Object)
+                    foreach (var name in PageDef.Corners)
+                    {
+                        if (!areas.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Object) continue;
+                        var area = new AreaDef { Type = S(a, "type", "empty"), Title = S(a, "title", "") };
+                        foreach (var it in A(a, "items").Take(4))
+                            area.Items.Add(new RingItem
+                            {
+                                Label = S(it, "label", ""), Value = S(it, "value"), Unit = S(it, "unit", ""), Style = S(it, "style", ""),
+                                Sub = S(it, "sub"), Decimals = (int)D(it, "decimals", 0), Min = D(it, "min", 0), Max = D(it, "max", 100),
+                            });
+                        page.Areas[name] = area;
+                    }
+                layout.Pages.Add(page);
+            }
+            if (layout.Pages.Count == 0) layout.Pages.Add(new PageDef { Id = "panel", Kind = "columns" });
         }
 
         static Cell ParseCell(JsonElement e)
@@ -303,18 +364,23 @@ namespace AgentPanel
             return next;
         }
 
-        SKFont Font(int weight, float size)
+        // cjk: Segoe UI Variable has no Chinese, Japanese or Korean glyphs and Skia does not fall back by
+        // itself, so text holding such characters is drawn in Microsoft YaHei UI.
+        const string CjkFamily = "Microsoft YaHei UI";
+        SKFont Font(int weight, float size, bool cjk = false)
         {
-            if (fonts.TryGetValue((weight, size), out var f)) return f;
-            if (!faces.TryGetValue(weight, out var tf))
+            int key = cjk ? -weight : weight;
+            if (fonts.TryGetValue((key, size), out var f)) return f;
+            if (!faces.TryGetValue(key, out var tf))
             {
-                tf = SKTypeface.FromFamilyName(Family, (SKFontStyleWeight)weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-                faces[weight] = tf;
+                tf = SKTypeface.FromFamilyName(cjk ? CjkFamily : Family, (SKFontStyleWeight)weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+                faces[key] = tf;
             }
             f = new SKFont(tf, size) { Edging = SKFontEdging.Antialias, Subpixel = true, Hinting = SKFontHinting.None };
-            fonts[(weight, size)] = f;
+            fonts[(key, size)] = f;
             return f;
         }
+        static bool HasCjk(string s) { foreach (var ch in s) if (ch >= 0x2E80) return true; return false; }
 
         readonly SKPaint fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
         readonly SKPaint stroke = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke };
@@ -322,7 +388,7 @@ namespace AgentPanel
         // Text whose box top is at y.
         void Text(string s, float x, float y, float size, SKColor color, int weight = 400, string align = "left")
         {
-            var font = Font(weight, size);
+            var font = Font(weight, size, HasCjk(s));
             float w = font.MeasureText(s);
             if (align == "center") x -= w / 2; else if (align == "right") x -= w;
             fill.Shader = null; fill.Color = color;
@@ -338,7 +404,7 @@ namespace AgentPanel
 
         // A 300-degree ring starting at the lower left: track, then the filled arc with a sweep gradient.
         const float Start = 120f, Sweep = 300f;
-        void Ring(float x, float y, float size, float sw, double f, SKColor[] palette = null, SKColor? solid = null, bool track = true)
+        void Ring(float x, float y, float size, float sw, double f, SKColor[] palette = null, SKColor? solid = null, bool track = true, SKColor? trackColor = null)
         {
             palette ??= Grad;
             float pad = sw / 2 + 1, r = (size - 2 * pad) / 2, cx = x + size / 2, cy = y + size / 2;
@@ -346,7 +412,7 @@ namespace AgentPanel
             stroke.StrokeWidth = sw; stroke.StrokeCap = SKStrokeCap.Round; stroke.Shader = null;
             if (track)
             {
-                stroke.Color = Track;
+                stroke.Color = trackColor ?? Track;
                 using var tp = new SKPath(); tp.AddArc(rect, Start, Sweep); c.DrawPath(tp, stroke);
             }
             if (f <= 0.001) return;
@@ -593,6 +659,72 @@ namespace AgentPanel
             }
         }
 
+        // ------------------------------------------------------------------ corner areas (pages of layout "corners")
+        // The quota colour of a ring: red (empty) through amber to green (full), as the quota rings' gradient.
+        static SKColor QuotaColor(double frac)
+        {
+            double t = Clamp01(frac);
+            SKColor a = t < 0.5 ? Quota[0] : Quota[1], b = t < 0.5 ? Quota[1] : Quota[2];
+            double u = t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5;
+            byte L(byte p, byte q) => (byte)Math.Round(p + (q - p) * u);
+            return new SKColor(L(a.Red, b.Red), L(a.Green, b.Green), L(a.Blue, b.Blue));
+        }
+        static readonly SKColor OverlayTrack = new SKColor(255, 255, 255, 56), OverlayText = new SKColor(255, 255, 255, 220);
+
+        // One corner area into a transparent w x h canvas: no background, a soft drop shadow under every
+        // mark so it reads on any wallpaper. rightSide right-aligns the clock.
+        public void DrawCorner(SKCanvas canvas, AreaDef a, bool rightSide, int w, int h)
+        {
+            c = canvas; dt = 1;
+            lock (feed.Lock) st = feed.Current ?? new State();
+            c.Clear(SKColors.Transparent);
+            using var shadow = new SKPaint { ImageFilter = SKImageFilter.CreateDropShadow(0, 1, 1.6f, 1.6f, new SKColor(0, 0, 0, 200)) };
+            c.SaveLayer(shadow);
+            if (a.Type == "clock")
+            {
+                var d = DateTime.Now;
+                string time = d.ToString("HH:mm", EnGb), date = d.ToString("dddd · d MMM yyyy", EnGb);
+                if (rightSide) { Text(time, w - 24, 12, 54, White, 300, "right"); Text(date, w - 26, 80, 16, OverlayText, 400, "right"); }
+                else { Text(time, 24, 12, 54, White, 300); Text(date, 28, 80, 16, OverlayText); }
+            }
+            else if (a.Type == "rings")
+            {
+                if (a.Title.Length > 0) Text(a.Title, 20, 10, 13, OverlayText, 600);
+                int n = Math.Min(4, a.Items.Count);
+                float gw = n * 64 + (n - 1) * 12, x = (w - gw) / 2, y = 24;
+                foreach (var it in a.Items.Take(4))
+                {
+                    var v = V(it.Value);
+                    double f = Frac(v, it.Min, it.Max);
+                    if (it.Style == "quota") Ring(x, y, 64, 5, f, solid: QuotaColor(f), trackColor: OverlayTrack);
+                    else Ring(x, y, 64, 5, f, trackColor: OverlayTrack);
+                    RingNumber(x + 32, y + 32, Fmt(v, it.Decimals), v == null ? "" : it.Unit, 17, 11);
+                    string label = it.Label;
+                    if (it.Sub != null) { var s = V(it.Sub); if (s != null) label += " " + F(s.Value, 0) + "°"; }
+                    Text(label, x + 32, y + 68, 12, OverlayText, 400, "center");
+                    x += 76;
+                }
+            }
+            c.Restore();
+        }
+
+        // ------------------------------------------------------------------ page label
+        // After a page switch, "2 / 3  Hardware" at the bottom centre for 1.5 s, fading over the last 0.5 s.
+        string toast; DateTime toastUntil;
+        public void ShowToast(string text) { toast = text; toastUntil = DateTime.UtcNow.AddSeconds(1.5); }
+        void DrawToast()
+        {
+            if (toast == null) return;
+            double left = (toastUntil - DateTime.UtcNow).TotalSeconds;
+            if (left <= 0) { toast = null; return; }
+            byte alpha = (byte)(255 * Math.Min(1, left / 0.5));
+            var font = Font(600, 16, HasCjk(toast));
+            float w = font.MeasureText(toast) + 32, x = (W - w) / 2, y = 440;
+            fill.Shader = null; fill.Color = new SKColor(14, 12, 24, (byte)(alpha * 0.8));
+            c.DrawRoundRect(new SKRect(x, y, x + w, y + 32), 16, 16, fill);
+            Text(toast, W / 2f, y + 3, 16, new SKColor(255, 255, 255, alpha), 600, "center");
+        }
+
         // A red dot and a word in the top right corner when the data is stale or the service is not elevated.
         void DrawHealth()
         {
@@ -754,6 +886,7 @@ namespace AgentPanel
             }
             DrawHealth();
             DrawFanLayer(0);
+            DrawToast();
         }
 
         // Only the fan regions: background under them, then the fans turned by dtSec.
@@ -783,25 +916,115 @@ namespace AgentPanel
         }
     }
 
+    // ---------------------------------------------------------------------- corner windows
+    // A small click-through window drawn with per-pixel alpha (UpdateLayeredWindow): Skia draws straight
+    // into a top-down 32-bit DIB, which is premultiplied BGRA as UpdateLayeredWindow wants it.
+    public sealed class CornerWindow : Form
+    {
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct SIZE { public int CX, CY; }
+        [StructLayout(LayoutKind.Sequential)] struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+        [StructLayout(LayoutKind.Sequential)] struct BITMAPINFOHEADER
+        {
+            public int biSize, biWidth, biHeight; public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+        }
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+        [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dst, ref POINT pt, ref SIZE size, IntPtr src, ref POINT srcPt, int key, ref BLENDFUNCTION blend, int flags);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+
+        public readonly string Corner;
+        public readonly int AreaW, AreaH;
+        readonly IntPtr memDc, dib, oldObj;
+        readonly SKBitmap bmp;
+        public readonly SKCanvas Canvas;
+        public System.Drawing.Point ScreenPos;
+
+        public CornerWindow(string corner, int w, int h)
+        {
+            Corner = corner; AreaW = w; AreaH = h;
+            Text = "Agent Panel " + corner;
+            FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false;
+            Size = new System.Drawing.Size(w, h);
+            memDc = CreateCompatibleDC(IntPtr.Zero);
+            var bi = new BITMAPINFOHEADER { biSize = 40, biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+            dib = CreateDIBSection(memDc, ref bi, 0, out var bits, IntPtr.Zero, 0);
+            oldObj = SelectObject(memDc, dib);
+            bmp = new SKBitmap();
+            bmp.InstallPixels(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul), bits, w * 4);
+            Canvas = new SKCanvas(bmp);
+        }
+
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80000;       // WS_EX_LAYERED
+                cp.ExStyle |= 0x20;          // WS_EX_TRANSPARENT: clicks go through to what is below
+                cp.ExStyle |= 0x80;          // WS_EX_TOOLWINDOW: not in Alt-Tab
+                cp.ExStyle |= 0x08000000;    // WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
+        // Push the canvas to the screen at ScreenPos.
+        public void Present()
+        {
+            Canvas.Flush();
+            var screen = GetDC(IntPtr.Zero);
+            try
+            {
+                var pt = new POINT { X = ScreenPos.X, Y = ScreenPos.Y };
+                var size = new SIZE { CX = AreaW, CY = AreaH };
+                var src = new POINT();
+                var blend = new BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+                UpdateLayeredWindow(Handle, screen, ref pt, ref size, memDc, ref src, 0, ref blend, 2);   // ULW_ALPHA
+            }
+            finally { ReleaseDC(IntPtr.Zero, screen); }
+        }
+
+        public SKImage Snapshot() => SKImage.FromBitmap(bmp);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { Canvas.Dispose(); bmp.Dispose(); }
+            SelectObject(memDc, oldObj); DeleteObject(dib); DeleteDC(memDc);
+            base.Dispose(disposing);
+        }
+    }
+
     // ---------------------------------------------------------------------- window
     public sealed class PanelForm : Form
     {
         readonly Panel panel;
+        readonly Layout layout;
         readonly SKBitmap fb;
         readonly System.Drawing.Bitmap gdi;
         readonly SKCanvas canvas;
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 33 };
         readonly System.Windows.Forms.Timer place = new System.Windows.Forms.Timer { Interval = 5000 };
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
-        double lastInk = -1, lastFan, lastRequestCheck;
+        double lastInk = -1, lastFan, lastRequestCheck, lastCorners = -10;
         readonly Action<string> log;
-        readonly string previewRequest, previewPng;
+        readonly string previewRequest, previewPng, pageFile;
+        public const int AreaW = 380, AreaH = 120;
+        PageDef page;
+        readonly List<CornerWindow> corners = new List<CornerWindow>();
+        Screen screenNow;
 
-        public PanelForm(Panel panel, Action<string> log, string logDir)
+        public PanelForm(Panel panel, Layout layout, Action<string> log, string logDir)
         {
-            this.panel = panel; this.log = log;
+            this.panel = panel; this.layout = layout; this.log = log;
             previewRequest = Path.Combine(logDir, "preview.request");
             previewPng = Path.Combine(logDir, "preview.png");
+            pageFile = Path.Combine(logDir, "page.txt");
             Text = "Agent Panel";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -831,34 +1054,107 @@ namespace AgentPanel
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            SetPage(ReadPageId(), false);
             Place();
             Frame();
             tick.Start(); place.Start();
         }
 
-        // Cover the 1920x480 screen; hide when it is not attached.
+        // ------------------------------------------------------------------ pages
+        // Pages this renderer can show, in order: enabled, of a supported layout.
+        List<PageDef> Usable => layout.Pages.Where(p => p.Enabled && PageDef.Supported(p.Kind)).ToList();
+        bool OnCorners => page != null && page.Kind == "corners";
+
+        string ReadPageId()
+        {
+            try { return File.Exists(pageFile) ? File.ReadAllText(pageFile).Trim() : ""; } catch { return ""; }
+        }
+
+        // Show page `id` (or the first usable page if there is no such page).
+        void SetPage(string id, bool announce)
+        {
+            var usable = Usable;
+            var next = usable.FirstOrDefault(p => p.Id == id) ?? usable.FirstOrDefault() ?? layout.Pages[0];
+            if (page == next) return;
+            page = next;
+            log($"page {page.Id} ({page.Kind})");
+            foreach (var w in corners) { w.Hide(); w.Dispose(); }
+            corners.Clear();
+            if (OnCorners)
+            {
+                foreach (var name in PageDef.Corners)
+                    if (page.Areas.TryGetValue(name, out var a) && a.Type != "empty")
+                        corners.Add(new CornerWindow(name, AreaW, AreaH));
+                lastCorners = -10;
+            }
+            else if (announce)
+            {
+                int i = usable.IndexOf(page);
+                panel.ShowToast($"{i + 1} / {usable.Count}  {(page.Title.Length > 0 ? page.Title : page.Id)}");
+            }
+            Place();
+        }
+
+        // Cover the 1920x480 screen with the panel, or place the corner windows on it; hide everything when
+        // the screen is not attached.
         void Place()
         {
             var screen = Screen.AllScreens.FirstOrDefault(s => s.Bounds.Width == Panel.W && s.Bounds.Height == Panel.H);
+            screenNow = screen;
             if (screen == null)
             {
                 if (Visible) { Hide(); log("no 1920x480 screen: hidden"); }
+                foreach (var w in corners) w.Hide();
                 return;
             }
-            if (Bounds != screen.Bounds) { Bounds = screen.Bounds; log($"placed on {screen.DeviceName} at {screen.Bounds.X},{screen.Bounds.Y}"); }
+            var b = screen.Bounds;
+            if (OnCorners)
+            {
+                if (Visible) Hide();
+                foreach (var w in corners)
+                {
+                    int x = w.Corner.EndsWith("left") ? b.X : b.Right - AreaW, y = w.Corner.StartsWith("top") ? b.Y : b.Bottom - AreaH;
+                    w.ScreenPos = new System.Drawing.Point(x, y);
+                    if (!w.Visible) w.Show();
+                    w.Present();
+                }
+                return;
+            }
+            if (Bounds != b) { Bounds = b; log($"placed on {screen.DeviceName} at {b.X},{b.Y}"); }
             if (!Visible) Show();
+        }
+
+        void DrawCorners()
+        {
+            foreach (var w in corners)
+            {
+                panel.DrawCorner(w.Canvas, page.Areas[w.Corner], w.Corner.EndsWith("right"), AreaW, AreaH);
+                if (w.Visible) w.Present();
+            }
         }
 
         void Frame()
         {
             double now = clock.Elapsed.TotalSeconds;
+            if (now - lastRequestCheck >= 0.5)
+            {
+                lastRequestCheck = now;
+                var id = ReadPageId();
+                if (id.Length > 0 && (page == null || id != page.Id)) SetPage(id, true);
+                SavePreviewIfAsked();
+            }
+            if (OnCorners)
+            {
+                // nothing moves on a corners page: once a second is enough
+                if (now - lastCorners >= 1) { lastCorners = now; DrawCorners(); }
+                return;
+            }
             if (lastInk < 0 || now - lastInk >= 0.098)
             {
                 panel.DrawInk(canvas, lastInk < 0 ? 1 : now - lastInk);
                 lastInk = now; lastFan = now;
                 canvas.Flush();
                 Invalidate();
-                if (now - lastRequestCheck >= 0.5) { lastRequestCheck = now; SavePreviewIfAsked(); }
             }
             else
             {
@@ -876,7 +1172,7 @@ namespace AgentPanel
             try
             {
                 File.Delete(previewRequest);
-                using var img = SKImage.FromPixels(fb.PeekPixels());
+                using var img = OnCorners ? Program.ComposeCorners(corners.Select(w => (w.Corner, w.Snapshot()))) : SKImage.FromPixels(fb.PeekPixels());
                 using var data = img.Encode(SKEncodedImageFormat.Png, 100);
                 var tmp = previewPng + ".tmp";
                 File.WriteAllBytes(tmp, data.ToArray());
@@ -930,8 +1226,8 @@ namespace AgentPanel
                     feed.Start();
                     var panel = new Panel(layout, feed);
                     panel.Init();
-                    Log($"renderer started ({layout.Columns.Count} columns, first poll {(ok ? "ok" : "failed")} {tPoll} ms, background {sw.ElapsedMilliseconds - tPoll} ms)");
-                    Application.Run(new PanelForm(panel, Log, Path.GetDirectoryName(log)));
+                    Log($"renderer started ({layout.Columns.Count} columns, {layout.Pages.Count} pages, first poll {(ok ? "ok" : "failed")} {tPoll} ms, background {sw.ElapsedMilliseconds - tPoll} ms)");
+                    Application.Run(new PanelForm(panel, layout, Log, Path.GetDirectoryName(log)));
                 }
                 catch (Exception ex) { Log("fatal: " + ex); code = 1; }
             });
@@ -941,22 +1237,62 @@ namespace AgentPanel
         }
 
         // One frame to a PNG, without a window: from the service (polled `polls` times, a second apart),
-        // or from a state file when statePath is given.
-        public static void RenderPng(string url, string configPath, string statePath, string path, int polls)
+        // or from a state file when statePath is given. pageId picks the page (default: the first usable);
+        // a corners page is drawn over a neutral stand-in for the wallpaper.
+        public static void RenderPng(string url, string configPath, string statePath, string path, int polls, string pageId = "")
         {
             var layout = Layout.Load(configPath);
             var feed = new Feed(url, layout.HistorySources);
             if (!string.IsNullOrEmpty(statePath)) feed.LoadFile(statePath);
             else for (int i = 0; i < polls; i++) { feed.PollOnce(); if (i < polls - 1) Thread.Sleep(1000); }
             var panel = new Panel(layout, feed);
-            panel.Init();
-            using var bmp = new SKBitmap(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
-            using var cv = new SKCanvas(bmp);
-            panel.DrawInk(cv, 1);
-            cv.Flush();
-            using var img = SKImage.FromBitmap(bmp);
-            using var data = img.Encode(SKEncodedImageFormat.Png, 100);
-            File.WriteAllBytes(path, data.ToArray());
+            var usable = layout.Pages.Where(p => p.Enabled && PageDef.Supported(p.Kind)).ToList();
+            var page = layout.Pages.FirstOrDefault(p => p.Id == pageId) ?? usable.FirstOrDefault() ?? layout.Pages[0];
+            SKImage img;
+            if (page.Kind == "corners")
+            {
+                var parts = new List<(string, SKImage)>();
+                foreach (var name in PageDef.Corners)
+                {
+                    if (!page.Areas.TryGetValue(name, out var a) || a.Type == "empty") continue;
+                    using var bmpA = new SKBitmap(new SKImageInfo(PanelForm.AreaW, PanelForm.AreaH, SKColorType.Bgra8888, SKAlphaType.Premul));
+                    using (var cv = new SKCanvas(bmpA)) { panel.DrawCorner(cv, a, name.EndsWith("right"), PanelForm.AreaW, PanelForm.AreaH); cv.Flush(); }
+                    parts.Add((name, SKImage.FromBitmap(bmpA)));
+                }
+                img = ComposeCorners(parts);
+            }
+            else
+            {
+                panel.Init();
+                using var bmp = new SKBitmap(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
+                using (var cv = new SKCanvas(bmp)) { panel.DrawInk(cv, 1); cv.Flush(); }
+                img = SKImage.FromBitmap(bmp);
+            }
+            using (img)
+            using (var data = img.Encode(SKEncodedImageFormat.Png, 100))
+                File.WriteAllBytes(path, data.ToArray());
+        }
+
+        // The corner areas of a corners page laid over a neutral stand-in for the wallpaper (previews only).
+        public static SKImage ComposeCorners(IEnumerable<(string corner, SKImage image)> parts)
+        {
+            using var surf = SKSurface.Create(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
+            var k = surf.Canvas;
+            using (var bg = new SKPaint())
+            {
+                bg.Shader = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(Panel.W, Panel.H),
+                    new[] { SKColor.Parse("#1B2A44"), SKColor.Parse("#5A2F5E"), SKColor.Parse("#3A1F3D") }, null, SKShaderTileMode.Clamp);
+                k.DrawRect(new SKRect(0, 0, Panel.W, Panel.H), bg);
+            }
+            foreach (var (corner, image) in parts)
+            {
+                using (image)
+                {
+                    float x = corner.EndsWith("left") ? 0 : Panel.W - PanelForm.AreaW, y = corner.StartsWith("top") ? 0 : Panel.H - PanelForm.AreaH;
+                    k.DrawImage(image, x, y);
+                }
+            }
+            return surf.Snapshot();
         }
     }
 }
