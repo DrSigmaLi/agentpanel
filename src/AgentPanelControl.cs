@@ -9,8 +9,11 @@
 //   amber   renderer starting, or service not elevated (no temperatures)
 //   red     no data from the service for 5 s
 //   grey    paused (display.off), or switched to the alternate panel program
-// Menu: pause / resume, restart renderer, restart service (UAC), preview snapshot, open logs,
-// switch to the alternate panel program and back (UAC, only when one is configured), exit.
+// Menu: the pages (when the configuration has more than one), pause / resume, restart renderer, restart
+// service (UAC), preview snapshot, open logs, switch to the alternate panel program and back (UAC, only
+// when one is configured), exit.
+// Pages: each page's "hotkey" (e.g. "Ctrl+Alt+2") and "next_page_hotkey" are registered as global
+// hotkeys; choosing a page writes its id to page.txt in the log folder, which the renderer watches.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -47,9 +50,11 @@ namespace AgentPanelControl
             ["pause"] = "Pause display", ["resume"] = "Resume display", ["restartRenderer"] = "Restart renderer",
             ["restartService"] = "Restart data service (admin)", ["preview"] = "Preview snapshot", ["logs"] = "Open log folder",
             ["toAlt"] = "Switch to {0} (admin)", ["back"] = "Back to Agent Panel (admin)", ["exit"] = "Exit (starts again at next sign-in)",
+            ["pages"] = "Page", ["next"] = "Next page",
         };
         static readonly Dictionary<string, string> ZhCn = new Dictionary<string, string>
         {
+            ["pages"] = "页面", ["next"] = "下一页",
             ["tip"] = "Agent Panel：{0}", ["alt"] = "已切换到 {0}", ["paused"] = "已暂停显示",
             ["nodata"] = "没有数据：数据服务没有响应", ["notelevated"] = "数据服务没有提权：缺温度和磁盘",
             ["starting"] = "渲染器正在启动", ["ok"] = "正常",
@@ -62,6 +67,131 @@ namespace AgentPanelControl
         {
             try { File.AppendAllText(displayLog, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", Inv) + "  " + m + Environment.NewLine); }
             catch { }
+        }
+
+        // ------------------------------------------------------------------ pages and hotkeys
+        sealed class PageInfo { public string Id = "", Title = "", Hotkey = ""; }
+        static readonly List<PageInfo> pages = new List<PageInfo>();
+        static string nextHotkey = "", pageFile;
+        static ToolStripMenuItem pagesItem;
+        static HotkeyWindow hotkeys;
+        // The layouts the renderer can draw; a page of any other layout is left out.
+        static readonly HashSet<string> SupportedLayouts = new HashSet<string> { "columns", "corners" };
+
+        static void LoadPages()
+        {
+            pages.Clear();
+            try
+            {
+                var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(configPath), opts);
+                var root = doc.RootElement;
+                string S(System.Text.Json.JsonElement e, string n) =>
+                    e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : "";
+                nextHotkey = S(root, "next_page_hotkey");
+                if (root.TryGetProperty("pages", out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var p in arr.EnumerateArray())
+                    {
+                        bool enabled = !(p.TryGetProperty("enabled", out var en) && en.ValueKind == System.Text.Json.JsonValueKind.False);
+                        var layout = S(p, "layout"); if (layout.Length == 0) layout = "columns";
+                        if (enabled && SupportedLayouts.Contains(layout))
+                            pages.Add(new PageInfo { Id = S(p, "id"), Title = S(p, "title"), Hotkey = S(p, "hotkey") });
+                    }
+            }
+            catch (Exception ex) { Log("pages not read: " + ex.Message); }
+        }
+
+        static string CurrentPage()
+        {
+            try { var id = File.Exists(pageFile) ? File.ReadAllText(pageFile).Trim() : ""; if (pages.Exists(p => p.Id == id)) return id; } catch { }
+            return pages.Count > 0 ? pages[0].Id : "";
+        }
+
+        static void SetPage(string id, string how)
+        {
+            try
+            {
+                var tmp = pageFile + ".tmp";
+                File.WriteAllText(tmp, id);
+                File.Move(tmp, pageFile, true);
+                Log("page " + id + " (" + how + ")");
+            }
+            catch (Exception ex) { Log("page not set: " + ex.Message); }
+            RefreshPageChecks();
+        }
+
+        static void NextPage(string how)
+        {
+            if (pages.Count == 0) return;
+            int i = pages.FindIndex(p => p.Id == CurrentPage());
+            SetPage(pages[(i + 1) % pages.Count].Id, how);
+        }
+
+        static void RefreshPageChecks()
+        {
+            if (pagesItem == null) return;
+            var cur = CurrentPage();
+            foreach (ToolStripItem it in pagesItem.DropDownItems)
+                if (it is ToolStripMenuItem m && m.Tag is string id) m.Checked = id == cur;
+        }
+
+        // "Ctrl+Alt+2" -> (modifiers, virtual key); false when the text names no key.
+        static bool ParseHotkey(string text, out uint mods, out uint vk)
+        {
+            mods = 0; vk = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            foreach (var raw in text.Split('+'))
+            {
+                var part = raw.Trim();
+                switch (part.ToLowerInvariant())
+                {
+                    case "ctrl": case "control": mods |= 0x2; continue;
+                    case "alt": mods |= 0x1; continue;
+                    case "shift": mods |= 0x4; continue;
+                    case "win": mods |= 0x8; continue;
+                }
+                if (part.Length == 1 && char.IsDigit(part[0])) { vk = (uint)part[0]; continue; }
+                if (Enum.TryParse<Keys>(part, true, out var k)) { vk = (uint)k; continue; }
+                return false;
+            }
+            return vk != 0;
+        }
+
+        // A message-only window that receives WM_HOTKEY for the registered hotkeys.
+        sealed class HotkeyWindow : NativeWindow, IDisposable
+        {
+            [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint vk);
+            [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+            readonly Dictionary<int, Action> actions = new Dictionary<int, Action>();
+            public HotkeyWindow() { CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); }   // HWND_MESSAGE
+            public bool Add(string text, Action act)
+            {
+                if (!ParseHotkey(text, out var mods, out var vk)) { Log("hotkey not understood: " + text); return false; }
+                int id = actions.Count + 1;
+                if (!RegisterHotKey(Handle, id, mods | 0x4000, vk)) { Log("hotkey taken by another program: " + text); return false; }   // MOD_NOREPEAT
+                actions[id] = act;
+                return true;
+            }
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == 0x0312 && actions.TryGetValue(m.WParam.ToInt32(), out var act)) { try { act(); } catch (Exception ex) { Log("hotkey failed: " + ex.Message); } }
+                base.WndProc(ref m);
+            }
+            public void Dispose() { foreach (var id in actions.Keys) UnregisterHotKey(Handle, id); DestroyHandle(); }
+        }
+
+        static void RegisterPageHotkeys()
+        {
+            if (pages.Count < 2) return;
+            hotkeys = new HotkeyWindow();
+            var done = new List<string>();
+            foreach (var p in pages)
+            {
+                var id = p.Id;
+                if (p.Hotkey.Length > 0 && hotkeys.Add(p.Hotkey, () => SetPage(id, "hotkey " + p.Hotkey))) done.Add(p.Hotkey);
+            }
+            if (nextHotkey.Length > 0 && hotkeys.Add(nextHotkey, () => NextPage("hotkey " + nextHotkey))) done.Add(nextHotkey);
+            Log("hotkeys registered: " + (done.Count > 0 ? string.Join(", ", done) : "none"));
         }
 
         static bool Paused => File.Exists(pauseFile);
@@ -78,6 +208,7 @@ namespace AgentPanelControl
             T = string.Equals(language, "zh-CN", StringComparison.OrdinalIgnoreCase) ? ZhCn : En;
             pauseFile = Path.Combine(logDir, "display.off");
             displayLog = Path.Combine(logDir, "display.log");
+            pageFile = Path.Combine(logDir, "page.txt");
             using var mutex = new Mutex(false, @"Local\AgentPanelDisplay", out _);
             if (!mutex.WaitOne(0)) { Log("another display controller is running; exiting"); return 0; }
             int code = 0;
@@ -86,7 +217,9 @@ namespace AgentPanelControl
                 try
                 {
                     Application.EnableVisualStyles();
+                    LoadPages();
                     BuildTray();
+                    RegisterPageHotkeys();
                     var watch = new System.Windows.Forms.Timer { Interval = 10000 };
                     watch.Tick += (s, e) => Watch();
                     var status = new System.Windows.Forms.Timer { Interval = 2000 };
@@ -97,7 +230,7 @@ namespace AgentPanelControl
                     Application.Run();
                 }
                 catch (Exception ex) { Log("fatal: " + ex); code = 1; }
-                finally { if (tray != null) { tray.Visible = false; tray.Dispose(); } }
+                finally { hotkeys?.Dispose(); if (tray != null) { tray.Visible = false; tray.Dispose(); } }
             });
             t.SetApartmentState(ApartmentState.STA);
             t.Start(); t.Join();
@@ -243,6 +376,21 @@ namespace AgentPanelControl
             header = new ToolStripMenuItem("Agent Panel") { Enabled = false };
             menu.Items.Add(header);
             menu.Items.Add(new ToolStripSeparator());
+            if (pages.Count > 1)
+            {
+                pagesItem = new ToolStripMenuItem(T["pages"]);
+                foreach (var p in pages)
+                {
+                    var id = p.Id;
+                    pagesItem.DropDownItems.Add(new ToolStripMenuItem(p.Title.Length > 0 ? p.Title : p.Id, null, (s, e) => SetPage(id, "menu"))
+                        { Tag = id, ShortcutKeyDisplayString = p.Hotkey });
+                }
+                pagesItem.DropDownItems.Add(new ToolStripSeparator());
+                pagesItem.DropDownItems.Add(new ToolStripMenuItem(T["next"], null, (s, e) => NextPage("menu")) { ShortcutKeyDisplayString = nextHotkey });
+                pagesItem.DropDownOpening += (s, e) => RefreshPageChecks();
+                menu.Items.Add(pagesItem);
+                menu.Items.Add(new ToolStripSeparator());
+            }
             pauseItem = new ToolStripMenuItem(T["pause"], null, (s, e) => TogglePause());
             menu.Items.Add(pauseItem);
             menu.Items.Add(new ToolStripMenuItem(T["restartRenderer"], null, (s, e) => RestartRenderer()));

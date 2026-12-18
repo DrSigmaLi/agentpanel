@@ -138,6 +138,35 @@ with that RPM.
 **`clock_storage`** (298 px) shows the weekday, date and time, and below them one row per disk: used
 space, temperature, and read and write activity.
 
+### Pages
+
+With a `pages` list the bar screen can show several pages, switched with global hotkeys or from the
+tray menu's **Page** submenu. Without it there is one page: the columns.
+
+```json
+"next_page_hotkey": "Ctrl+Alt+0",
+"pages": [
+  { "id": "hardware",  "title": "Hardware",  "hotkey": "Ctrl+Alt+2", "layout": "columns" },
+  { "id": "wallpaper", "title": "Wallpaper", "hotkey": "Ctrl+Alt+3", "layout": "corners",
+    "areas": {
+      "top_right":    { "type": "clock" },
+      "bottom_left":  { "type": "rings", "title": "Agents", "items": [ { "label": "Claude", "value": "ext:940", "unit": "%", "style": "quota" } ] },
+      "bottom_right": { "type": "rings", "title": "PC", "items": [ { "label": "CPU", "value": "lhm:/amdcpu/0/load/0", "unit": "%", "sub": "lhm:/amdcpu/0/temperature/2" } ] } } }
+]
+```
+
+| Page key | Meaning |
+|---|---|
+| `id`, `title` | the page's name in `page.txt` and its name in the menu and on the screen |
+| `hotkey` | a global hotkey that shows the page, e.g. `"Ctrl+Alt+2"` (modifiers `Ctrl`, `Alt`, `Shift`, `Win`) |
+| `layout` | `"columns"`: the full-screen panel of `columns`. `"corners"`: the panel steps aside so the desktop wallpaper shows (for example a Wallpaper Engine wallpaper), and up to four small transparent areas sit in the screen's corners |
+| `enabled` | `false` leaves the page out |
+| `areas` | for `corners`: `top_left`, `top_right`, `bottom_left`, `bottom_right`, each `{ "type": "empty" }`, `{ "type": "clock" }` or `{ "type": "rings", "title", "items" }` with up to four rings (`label`, `value`, `unit`, `decimals`, `min`, `max`, `style: "quota"`, and `sub`: a temperature added to the label) |
+
+`next_page_hotkey` shows the next page. The page shown is kept in `page.txt` in the log folder, so a
+restart comes back to it; writing a page id into that file switches the page as well. A hotkey that
+another program already holds is skipped and noted in `display.log`.
+
 ## External values
 
 Anything that can write to the registry can put a number on the panel. With the default
