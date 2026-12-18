@@ -64,6 +64,8 @@ Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated,
 [AgentPanelService.Service]::SetExternal([string]$cfg.external.registry_key, [string]$cfg.external.value_prefix)
 [AgentPanelService.Service]::StorageSeconds = [int]$cfg.sensors.storage_seconds
 
+[AgentPanelService.Service]::SetPaths($cfg.file, $LogDir, (Join-Path $PSScriptRoot 'web'))
+
 # ------------------------------------------------------------------ token usage and minute series
 $cfgDir = Split-Path -Parent $cfg.file
 if ($cfg.usage.enabled) {

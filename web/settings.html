@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Agent Panel</title>
+<style>
+/* Quiet and modern: surfaces told apart by tone, hairlines only between list rows, one warm accent
+   (no blue-purple). Pattern: a large live preview of the page, areas picked on it, the chosen area's
+   content below (after Corsair iCUE's widget editor, NZXT CAM's display modes, Raycast's settings). */
+:root { --bg: #111214; --s1: #18191C; --s2: #202125; --s3: #2A2B30; --hair: rgba(255,255,255,.06);
+  --text: #EDEDEF; --dim: #A1A3AA; --faint: #6E7077; --acc: #F2A93B; --accSoft: rgba(242,169,59,.14); --bad: #FF6A6A; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+header { position: sticky; top: 0; z-index: 5; background: var(--bg); height: 64px; display: flex; align-items: center; padding: 0 32px; gap: 18px; }
+.brand { font: 600 17px "Segoe UI Variable Display", "Segoe UI"; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 4px; background: var(--faint); }
+.dot.ok { background: #46D483; box-shadow: 0 0 0 3px rgba(70,212,131,.15); }
+.dot.warn { background: var(--acc); } .dot.bad { background: #FF3B3B; }
+.status { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.tabs { margin: 0 auto; display: flex; gap: 2px; background: var(--s1); padding: 4px; border-radius: 10px; }
+.tab { padding: 6px 14px; border-radius: 7px; color: var(--dim); display: flex; gap: 8px; align-items: center; cursor: pointer; border: 0; background: none; white-space: nowrap; }
+.tab .k { font-size: 11px; color: var(--faint); }
+.tab.sel { background: var(--s3); color: var(--text); }
+.tab.off { opacity: .5; }
+.search { position: relative; width: 240px; }
+.search input { width: 100%; height: 34px; border-radius: 8px; background: var(--s1); border: 0; padding: 0 12px; color: var(--text); outline: none; }
+.search input:focus { box-shadow: 0 0 0 1.5px var(--acc); }
+.results { position: absolute; top: 40px; left: 0; width: 420px; background: var(--s2); border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,.5); padding: 6px; display: none; }
+.results div { padding: 7px 10px; border-radius: 6px; cursor: pointer; display: flex; gap: 10px; }
+.results div:hover { background: var(--s3); }
+.results code { color: var(--dim); font: 12px Consolas, monospace; } .results span { margin-left: auto; color: var(--faint); }
+.icon { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; color: var(--dim); font-size: 16px; cursor: pointer; border: 0; background: none; position: relative; }
+.icon:hover { background: var(--s1); }
+.menu { position: absolute; right: 0; top: 40px; background: var(--s2); border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,.5); padding: 6px; display: none; min-width: 180px; text-align: left; }
+.menu div { padding: 8px 12px; border-radius: 6px; white-space: nowrap; color: var(--text); font-size: 13px; }
+.menu div:hover { background: var(--s3); }
+.apply { height: 34px; padding: 0 18px; border-radius: 8px; background: var(--acc); color: #17120A; font-weight: 600; border: 0; cursor: pointer; white-space: nowrap; }
+.apply:disabled { background: var(--s2); color: var(--faint); cursor: default; }
+.apply small { font-weight: 400; opacity: .75; font-size: 12px; margin-left: 6px; }
+main { width: min(1440px, calc(100vw - 64px)); margin: 8px auto 40px; }
+.preview { position: relative; width: 100%; aspect-ratio: 4 / 1; border-radius: 14px; overflow: hidden; background: #000;
+  box-shadow: 0 0 0 1px var(--hair), 0 20px 60px rgba(0,0,0,.45); }
+.preview img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.preview .wait { position: absolute; right: 12px; top: 10px; font-size: 12px; color: rgba(255,255,255,.6); }
+.slot { position: absolute; border-radius: 10px; cursor: pointer; }
+.slot:hover { box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); }
+.slot.sel { box-shadow: inset 0 0 0 2px var(--acc), 0 0 0 4px rgba(242,169,59,.18); background: rgba(242,169,59,.06); }
+.slot .tag { position: absolute; left: 10px; top: 6px; font-size: 12px; background: var(--acc); color: #17120A; font-weight: 600; padding: 2px 9px; border-radius: 6px; display: none; }
+.slot.sel .tag { display: block; }
+.pagebar { display: flex; gap: 8px; align-items: center; margin-top: 16px; color: var(--dim); font-size: 13px; flex-wrap: wrap; }
+.pill { background: var(--s1); border-radius: 999px; padding: 4px 12px; display: flex; align-items: center; gap: 8px; }
+.pill input { background: transparent; border: 0; outline: none; width: 110px; color: var(--text); }
+.pill b { font-weight: 500; color: var(--text); }
+.sw { width: 30px; height: 17px; border-radius: 9px; background: var(--s3); position: relative; cursor: pointer; flex: none; }
+.sw::after { content: ''; position: absolute; left: 2px; top: 2px; width: 13px; height: 13px; border-radius: 7px; background: var(--faint); transition: left .15s; }
+.sw.on { background: var(--acc); } .sw.on::after { left: 15px; background: #17120A; }
+.pagebar .hint { margin-left: auto; color: var(--faint); }
+.lower { display: grid; grid-template-columns: 1fr 480px; gap: 40px; margin-top: 28px; }
+h4 { margin: 0 0 12px; font: 600 13px "Segoe UI", "Microsoft YaHei UI"; color: var(--dim); }
+h4 span { color: var(--text); } h4 em { font-style: normal; color: var(--faint); font-weight: 400; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
+.w { background: var(--s1); border-radius: 12px; padding: 10px; height: 132px; display: flex; flex-direction: column; cursor: pointer; border: 0; text-align: left; }
+.w .thumb { flex: 1; border-radius: 8px; background: #0B0C0E; display: grid; place-items: center; overflow: hidden; }
+.w .name { margin-top: 8px; font-size: 13px; color: var(--dim); }
+.w.sel { background: var(--accSoft); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.w.sel .name { color: var(--text); font-weight: 600; }
+.note { color: var(--faint); font-size: 13px; background: var(--s1); border-radius: 12px; padding: 14px 16px; }
+.rows { background: var(--s1); border-radius: 12px; padding: 4px 6px; }
+.f { display: flex; align-items: center; gap: 10px; padding: 7px 8px; }
+.f + .f { border-top: 1px solid var(--hair); }
+.f label { width: 120px; color: var(--dim); font-size: 13px; flex: none; }
+.f input[type=text], .f input[type=number], .f select { flex: 1; min-width: 0; height: 30px; background: var(--s2); border: 0; border-radius: 6px; padding: 0 10px; outline: none; }
+.f input:focus, .f select:focus { box-shadow: 0 0 0 1.5px var(--acc); }
+.f .live { color: var(--faint); font-size: 12px; min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.f .live.miss { color: var(--bad); }
+.list { width: 100%; }
+.item { background: var(--s2); border-radius: 8px; margin: 4px 0; }
+.item .head { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; }
+.item .head .t { flex: 1; } .item .head .v { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 13px; }
+.item .head button { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 2px 5px; border-radius: 4px; }
+.item .head button:hover { background: var(--s3); color: var(--text); }
+.item .body { padding: 0 6px 6px; display: none; } .item.open .body { display: block; }
+.item .body .f { padding: 5px 6px; } .item .body .f label { width: 100px; }
+.add { color: var(--acc); font-size: 13px; padding: 8px 10px; cursor: pointer; border: 0; background: none; }
+.group { margin: 4px 0 4px 0; padding-left: 10px; border-left: 2px solid var(--s3); width: 100%; }
+.toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--s3); padding: 10px 18px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.4); display: none; }
+.toast.bad { background: #4A1F22; }
+.sheet { position: fixed; right: 0; top: 0; bottom: 0; width: 420px; background: var(--s1); box-shadow: -20px 0 60px rgba(0,0,0,.5); padding: 24px; z-index: 10; display: none; overflow: auto; }
+.sheet h3 { margin: 0 0 16px; font: 600 18px "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI"; }
+.error { color: var(--bad); padding: 40px; }
+</style></head>
+<body>
+<header>
+  <div class="brand"><span class="dot" id="dot"></span>Agent Panel</div>
+  <span class="status" id="status"></span>
+  <div class="tabs" id="tabs"></div>
+  <div class="search"><input id="search" autocomplete="off"><div class="results" id="results"></div></div>
+  <button class="icon" id="more" title="">⋯<div class="menu" id="moreMenu"></div></button>
+  <button class="icon" id="gear">⚙</button>
+  <button class="apply" id="apply" disabled></button>
+</header>
+<main id="main">
+  <div class="preview" id="preview"><img id="pv" alt=""><span class="wait" id="wait"></span></div>
+  <div class="pagebar" id="pagebar"></div>
+  <div class="lower">
+    <div><h4 id="galleryTitle"></h4><div id="gallery"></div></div>
+    <div><h4 id="dataTitle"></h4><div id="editor"></div></div>
+  </div>
+</main>
+<div class="sheet" id="sheet"></div>
+<div class="toast" id="toast"></div>
+<datalist id="sources"></datalist>
+<script>
+'use strict';
+// ---------------------------------------------------------------- text
+const ZH = {
+  running: '运行中', elevated: '已提权', notElevated: '数据服务没有提权', noData: '数据服务没有响应',
+  apply: '应用到小屏', changes: n => `${n} 处改动`, saved: '已应用，小屏几秒内更新', saveFail: '没有保存：',
+  search: '搜索数据项', undo: '撤销所有改动', download: '下载配置文件', reload: '重新读取配置',
+  pickArea: '点预览里的任意一块来修改它', chooseFor: a => `为 <span>${a}</span> 选择内容`, data: '显示的数据', dataNote: '拖动顺序用 ↑ ↓，最多 4 项',
+  fixed: '这一块的种类是固定的，在右边改它显示的内容。', noArea: '先在上面的预览里选一块。',
+  enabled: '启用', title: '名称', hotkey: '快捷键', layout: '布局', add: '＋ 添加', remove: '删除', up: '上移', down: '下移',
+  layouts: { columns: '硬件栏', corners: '四个角', agents: 'Agent 卡片' }, global: '全局设置', language: '语言', nextKey: '下一页快捷键',
+  usage: '扫描 token 用量', record: '每分钟记录的数据', close: '完成', waiting: '正在绘制预览…', newPage: '新页面',
+  corners: { top_left: '左上角', top_right: '右上角', bottom_left: '左下角', bottom_right: '右下角' },
+  types: { clock: '时钟', quota: 'Agent 额度', device: '设备圆环', empty: '留空', rings: '圆环格', devicecol: 'CPU / GPU 卡', clock_storage: '时钟和磁盘' },
+  agentCard: i => `Agent 卡片 ${i + 1}`, footer: i => `底栏 ${i + 1}`, devices: '设备栏', column: i => `第 ${i + 1} 栏`,
+};
+const EN = {
+  running: 'running', elevated: 'elevated', notElevated: 'data service not elevated', noData: 'data service not answering',
+  apply: 'Apply to screen', changes: n => `${n} changed`, saved: 'Applied: the screen updates in a few seconds', saveFail: 'Not saved: ',
+  search: 'Search values', undo: 'Undo all changes', download: 'Download configuration', reload: 'Read configuration again',
+  pickArea: 'Click any area of the preview to change it', chooseFor: a => `Content for <span>${a}</span>`, data: 'Data shown', dataNote: '↑ ↓ reorder, up to 4',
+  fixed: 'This area has a fixed kind: change what it shows on the right.', noArea: 'Pick an area in the preview first.',
+  enabled: 'On', title: 'Name', hotkey: 'Hotkey', layout: 'Layout', add: '+ Add', remove: 'Remove', up: 'Up', down: 'Down',
+  layouts: { columns: 'columns', corners: 'corners', agents: 'agents' }, global: 'Global settings', language: 'Language', nextKey: 'Next page hotkey',
+  usage: 'Scan token usage', record: 'Recorded every minute', close: 'Done', waiting: 'Drawing preview…', newPage: 'New page',
+  corners: { top_left: 'top left', top_right: 'top right', bottom_left: 'bottom left', bottom_right: 'bottom right' },
+  types: { clock: 'Clock', quota: 'Agent quota', device: 'Device rings', empty: 'Empty', rings: 'Ring grid', devicecol: 'CPU / GPU card', clock_storage: 'Clock and disks' },
+  agentCard: i => `Agent card ${i + 1}`, footer: i => `Footer ${i + 1}`, devices: 'Devices', column: i => `Column ${i + 1}`,
+};
+// Field names in the editor
+const FIELD_ZH = { label: '名称', value: '数值来源', unit: '单位', style: '样式', sub: '副数值', sub_unit: '副数值单位', sub_decimals: '副数值小数位',
+  decimals: '小数位', min: '最小值', max: '最大值', title: '标题', name: '名称', org: '说明', left7: '7 天剩余 %', week_left: '本周剩余时间 %',
+  reset7: '7 天重置时间', left5: '5 小时剩余 %', window5: '5 小时窗口剩余 %', reset5: '5 小时重置时间', chart: '图表', series: '记录的数据',
+  invert: '画成已用（100 − 值）', usage: 'token 用量来源', detail: '显示输入/输出/缓存', from: '从第几张卡', to: '到第几张卡', items: '数据项',
+  rings: '圆环', cells: '圆环格', bars: '磁盘条', rows: '数值行', fans: '风扇', x: '横坐标 px', offline: '离线判断', inner: '环内小字',
+  inner_ring: '内环', ring: '环的数值', label_color: '名称颜色', sub_faint: '副文字变淡', load: '负载', temperature: '温度', power: '功耗',
+  history: '曲线', card_fan: '显卡风扇', used: '已用', read: '读', write: '写', source: '来源', divide: '除以', missing: '无数据时显示' };
+const SOURCE_KEYS = /^(value|sub|ring|inner_ring|left7|week_left|reset7|left5|window5|reset5|series|load|temperature|power|history|card_fan|used|read|write|source|offline)$/;
+let T = ZH;
+
+// ---------------------------------------------------------------- state
+let cfg = null, original = '', state = {}, sensors = {}, pageIx = 0, areaKey = null, lastSource = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function toast(msg, bad) { const t = $('toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 3500); }
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'X-AgentPanel': '1', 'Content-Type': 'application/json' }, body });
+  if (!r.ok) throw new Error(await r.text());
+  return r;
+}
+
+function pages() {
+  if (!Array.isArray(cfg.pages) || cfg.pages.length === 0) cfg.pages = [{ id: 'panel', title: 'Panel', layout: 'columns' }];
+  return cfg.pages;
+}
+const page = () => pages()[pageIx];
+
+// ---------------------------------------------------------------- live values
+function liveValue(src) {
+  if (!src || typeof src !== 'string') return undefined;
+  const [kind, id] = [src.slice(0, src.indexOf(':')), src.slice(src.indexOf(':') + 1)];
+  if (kind === 'lhm') return state.lhm?.[id];
+  if (kind === 'ext') return state.ext?.[id];
+  if (kind === 'usage') { const [p, f] = id.split('.'); return state.usage?.[p]?.[f]; }
+  return undefined;
+}
+const fmt = v => v === undefined || v === null ? '—' : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : (Math.round(v * 10) / 10).toString();
+
+async function pollState() {
+  try {
+    state = await (await api('/api/state')).json();
+    const ok = state.elevated;
+    $('dot').className = 'dot ' + (ok ? 'ok' : 'warn');
+    $('status').textContent = T.running + ' · ' + (ok ? T.elevated : T.notElevated);
+    document.querySelectorAll('[data-live]').forEach(el => {
+      const v = liveValue(el.dataset.live);
+      el.textContent = fmt(v); el.classList.toggle('miss', v === undefined);
+    });
+  } catch { $('dot').className = 'dot bad'; $('status').textContent = T.noData; }
+}
+
+function fillSources() {
+  const opts = [];
+  for (const [id, v] of Object.entries(state.ext || {})) opts.push([`ext:${id}`, `external ${id}`, v]);
+  for (const [id, v] of Object.entries(state.lhm || {})) opts.push([`lhm:${id}`, sensors[id] || '', v]);
+  for (const [p, o] of Object.entries(state.usage || {})) if (o && typeof o === 'object')
+    for (const [f, v] of Object.entries(o)) if (typeof v === 'number') opts.push([`usage:${p}.${f}`, `${p} tokens ${f}`, v]);
+  fillSources.all = opts;
+  $('sources').innerHTML = opts.map(o => `<option value="${esc(o[0])}">${esc(o[1])} · ${fmt(o[2])}</option>`).join('');
+}
+
+// ---------------------------------------------------------------- areas of a page
+// Each area: key, label, rect in 1920x480 panel pixels, the object it edits and how its kind is chosen.
+const COLW = { rings: 262, device: 368, clock_storage: 298 };
+function columnRects() {
+  const cols = cfg.columns || [];
+  const xs = cols.map(c => typeof c.x === 'number' ? c.x : -1);
+  if (xs.every(x => x < 0)) {
+    const total = cols.reduce((s, c) => s + (COLW[c.type] || 262), 0);
+    const gap = cols.length > 1 ? (1920 - 32 - total) / (cols.length - 1) : 0;
+    let x = 16; cols.forEach((c, i) => { xs[i] = Math.round(x); x += (COLW[c.type] || 262) + gap; });
+  } else cols.forEach((c, i) => { if (xs[i] < 0) xs[i] = i === 0 ? 16 : xs[i - 1] + (COLW[cols[i - 1].type] || 262) + 14; });
+  return cols.map((c, i) => [xs[i], 16, COLW[c.type] || 262, 448]);
+}
+function areas() {
+  const p = page();
+  if (p.layout === 'corners') {
+    p.areas = p.areas || {};
+    return ['top_left', 'top_right', 'bottom_left', 'bottom_right'].map(k => {
+      p.areas[k] = p.areas[k] || { type: 'empty' };
+      return { key: k, label: T.corners[k], rect: [k.endsWith('left') ? 0 : 1540, k.startsWith('top') ? 0 : 360, 380, 120],
+               obj: p.areas[k], kind: 'corner' };
+    });
+  }
+  if (p.layout === 'agents') {
+    const out = [];
+    (p.agents || []).forEach((a, i) => out.push({ key: 'agent' + i, label: T.agentCard(i), rect: [16 + i * 384, 16, 372, 372], obj: a, kind: 'fixed' }));
+    (p.footers || []).forEach((f, i) => { const a = Math.min(f.from || 0, 3), b = Math.min(Math.max(f.to ?? a, a), 3);
+      out.push({ key: 'footer' + i, label: T.footer(i), rect: [16 + a * 384, 398, (b - a) * 384 + 372, 66], obj: f, kind: 'fixed' }); });
+    p.devices = p.devices || [];
+    out.push({ key: 'devices', label: T.devices, rect: [1552, 16, 352, 448], obj: { devices: p.devices }, kind: 'fixed' });
+    return out;
+  }
+  return columnRects().map((r, i) => ({ key: 'col' + i, label: T.column(i), rect: r, obj: cfg.columns[i], kind: 'column', index: i }));
+}
+
+// ---------------------------------------------------------------- drawing the page
+function render() {
+  const ps = pages();
+  $('tabs').innerHTML = ps.map((p, i) => `<button class="tab${i === pageIx ? ' sel' : ''}${p.enabled === false ? ' off' : ''}" data-i="${i}">${esc(p.title || p.id)}<span class="k">${esc(p.hotkey || '')}</span></button>`).join('')
+    + `<button class="tab" id="addPage">＋</button>`;
+  document.querySelectorAll('.tab[data-i]').forEach(b => b.onclick = () => { pageIx = +b.dataset.i; areaKey = null; render(); preview(); });
+  $('addPage').onclick = addPage;
+  const p = page();
+  $('pagebar').innerHTML = `
+    <span class="pill">${T.enabled} <span class="sw${p.enabled === false ? '' : ' on'}" id="pgOn"></span></span>
+    <span class="pill">${T.title} <input id="pgTitle" value="${esc(p.title || '')}"></span>
+    <span class="pill">${T.hotkey} <input id="pgKey" value="${esc(p.hotkey || '')}" placeholder="Ctrl+Alt+4"></span>
+    <span class="pill">${T.layout} <b>${esc(T.layouts[p.layout || 'columns'] || p.layout)}</b></span>
+    <span class="hint">${T.pickArea}</span>`;
+  $('pgOn').onclick = () => { p.enabled = p.enabled === false ? true : false; changed(); render(); };
+  $('pgTitle').oninput = e => { p.title = e.target.value; changed(); renderTabsOnly(); };
+  $('pgKey').oninput = e => { p.hotkey = e.target.value; changed(); renderTabsOnly(); };
+  // area outlines
+  document.querySelectorAll('.slot').forEach(s => s.remove());
+  const pv = $('preview');
+  for (const a of areas()) {
+    const d = document.createElement('div');
+    d.className = 'slot' + (a.key === areaKey ? ' sel' : '');
+    const [x, y, w, h] = a.rect;
+    Object.assign(d.style, { left: x / 19.2 + '%', top: y / 4.8 + '%', width: w / 19.2 + '%', height: h / 4.8 + '%' });
+    d.innerHTML = `<span class="tag">${esc(a.label)}</span>`;
+    d.onclick = () => { areaKey = a.key; render(); };
+    pv.appendChild(d);
+  }
+  renderLower();
+  updateApply();
+}
+function renderTabsOnly() {
+  document.querySelectorAll('.tab[data-i]').forEach(b => { const q = pages()[+b.dataset.i]; b.innerHTML = `${esc(q.title || q.id)}<span class="k">${esc(q.hotkey || '')}</span>`; });
+}
+
+function renderLower() {
+  const a = areas().find(x => x.key === areaKey);
+  $('galleryTitle').innerHTML = a ? T.chooseFor(esc(a.label)) : '&nbsp;';
+  $('dataTitle').innerHTML = `${T.data} <em>· ${T.dataNote}</em>`;
+  if (!a) { $('gallery').innerHTML = `<div class="note">${T.noArea}</div>`; $('editor').innerHTML = ''; return; }
+  // gallery: the kinds this area can have
+  let kinds = [];
+  if (a.kind === 'corner') kinds = [['clock', thumbClock()], ['quota', thumbRings(true)], ['device', thumbRings(false)], ['empty', thumbEmpty()]];
+  if (a.kind === 'column') kinds = [['rings', thumbRings(false)], ['devicecol', thumbCard()], ['clock_storage', thumbClock()]];
+  if (!kinds.length) $('gallery').innerHTML = `<div class="note">${T.fixed}</div>`;
+  else {
+    const cur = currentKind(a);
+    $('gallery').innerHTML = `<div class="gallery">${kinds.map(([k, t]) => `<button class="w${k === cur ? ' sel' : ''}" data-k="${k}"><div class="thumb">${t}</div><div class="name">${T.types[k]}</div></button>`).join('')}</div>`;
+    document.querySelectorAll('.w').forEach(b => b.onclick = () => { setKind(a, b.dataset.k); changed(); render(); });
+  }
+  const ed = $('editor');
+  ed.innerHTML = '';
+  if (a.kind === 'corner' && a.obj.type === 'empty') { ed.innerHTML = `<div class="note">${T.types.empty}</div>`; return; }
+  const box = document.createElement('div'); box.className = 'rows';
+  editObject(box, a.obj, a.kind === 'corner' ? ['type'] : ['type']);
+  ed.appendChild(box);
+}
+function currentKind(a) {
+  if (a.kind === 'corner') { const o = a.obj; if (o.type === 'clock') return 'clock'; if (o.type === 'empty') return 'empty';
+    return (o.items || []).some(i => i.style === 'quota') ? 'quota' : 'device'; }
+  if (a.kind === 'column') return a.obj.type === 'device' ? 'devicecol' : a.obj.type;
+}
+// Templates for a kind chosen in the gallery: a corner's rings start from the panel's own sources.
+function setKind(a, k) {
+  if (a.kind === 'corner') {
+    for (const key of Object.keys(a.obj)) delete a.obj[key];
+    if (k === 'clock') a.obj.type = 'clock';
+    else if (k === 'empty') a.obj.type = 'empty';
+    else if (k === 'quota') Object.assign(a.obj, { type: 'rings', title: '7-day left', items: quotaTemplate() });
+    else Object.assign(a.obj, { type: 'rings', title: 'PC', items: [
+      { label: 'CPU', value: 'lhm:/amdcpu/0/load/0', unit: '%', sub: 'lhm:/amdcpu/0/temperature/2' },
+      { label: 'GPU', value: 'lhm:/gpu-nvidia/0/load/0', unit: '%', sub: 'lhm:/gpu-nvidia/0/temperature/0' },
+      { label: 'RAM', value: 'lhm:/ram/load/0', unit: '%' }] });
+  } else if (a.kind === 'column') {
+    const x = a.obj.x;
+    const n = k === 'devicecol' ? { type: 'device', title: 'CPU', load: '', temperature: '', power: '', rows: [] }
+            : k === 'rings' ? { type: 'rings', title: '', cells: [] } : { type: 'clock_storage' };
+    if (typeof x === 'number') n.x = x;
+    cfg.columns[a.index] = n;
+  }
+}
+function quotaTemplate() {
+  const ag = pages().find(p => p.layout === 'agents');
+  if (ag && ag.agents) return ag.agents.slice(0, 4).map(g => ({ label: g.name, value: g.left7, unit: '%', style: 'quota' }));
+  return [{ label: 'Agent', value: 'ext:940', unit: '%', style: 'quota' }];
+}
+
+// ---------------------------------------------------------------- generic editor
+function fieldLabel(k) { return T === ZH ? (FIELD_ZH[k] || k) : k; }
+function editObject(host, obj, skip = []) {
+  for (const k of Object.keys(obj)) {
+    if (skip.includes(k)) continue;
+    const v = obj[k];
+    if (Array.isArray(v) && v.every(x => x && typeof x === 'object')) { editList(host, obj, k); continue; }
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const f = row(host, k); const g = document.createElement('div'); g.className = 'group'; f.appendChild(g); editObject(g, v); continue;
+    }
+    editField(host, obj, k);
+  }
+}
+function row(host, k) {
+  const f = document.createElement('div'); f.className = 'f'; f.style.flexWrap = 'wrap';
+  f.innerHTML = `<label>${esc(fieldLabel(k))}</label>`; host.appendChild(f); return f;
+}
+function editField(host, obj, k) {
+  const v = obj[k], f = document.createElement('div'); f.className = 'f';
+  f.innerHTML = `<label>${esc(fieldLabel(k))}</label>`;
+  let input;
+  if (typeof v === 'boolean') {
+    input = document.createElement('span'); input.className = 'sw' + (v ? ' on' : '');
+    input.onclick = () => { obj[k] = !obj[k]; input.classList.toggle('on', obj[k]); changed(); };
+  } else if (k === 'style') {
+    input = document.createElement('select');
+    input.innerHTML = `<option value="">—</option><option value="quota"${v === 'quota' ? ' selected' : ''}>quota</option>`;
+    input.onchange = () => { obj[k] = input.value; changed(); };
+  } else {
+    input = document.createElement('input');
+    input.type = typeof v === 'number' ? 'number' : 'text';
+    input.value = v ?? '';
+    if (SOURCE_KEYS.test(k) && k !== 'usage') { input.setAttribute('list', 'sources'); input.onfocus = () => lastSource = { obj, k, input }; }
+    input.oninput = () => { obj[k] = input.type === 'number' ? (input.value === '' ? 0 : +input.value) : input.value; changed(); if (live) live.dataset.live = obj[k]; };
+  }
+  f.appendChild(input);
+  let live = null;
+  if (SOURCE_KEYS.test(k) && typeof v === 'string' && k !== 'usage') {
+    live = document.createElement('span'); live.className = 'live'; live.dataset.live = v;
+    const lv = liveValue(v); live.textContent = fmt(lv); live.classList.toggle('miss', lv === undefined);
+    f.appendChild(live);
+  }
+  host.appendChild(f);
+}
+function summary(o) {
+  const name = o.label || o.name || o.title || '';
+  const src = o.value || o.left7 || o.load || o.source || '';
+  return [name, src];
+}
+function editList(host, obj, k) {
+  const f = row(host, k); const list = document.createElement('div'); list.className = 'list'; f.appendChild(list);
+  const arr = obj[k];
+  arr.forEach((it, i) => {
+    const el = document.createElement('div'); el.className = 'item';
+    const [name, src] = summary(it);
+    el.innerHTML = `<div class="head"><span class="t">${esc(name || '#' + (i + 1))}</span><span class="v" ${src ? `data-live="${esc(src)}"` : ''}>${src ? fmt(liveValue(src)) : ''}</span>
+      <button title="${T.up}" data-a="up">↑</button><button title="${T.down}" data-a="down">↓</button><button title="${T.remove}" data-a="rm">✕</button></div><div class="body"></div>`;
+    el.querySelector('.head').onclick = e => {
+      const act = e.target.dataset?.a;
+      if (act === 'up' && i > 0) { [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]]; changed(); render(); return; }
+      if (act === 'down' && i < arr.length - 1) { [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]]; changed(); render(); return; }
+      if (act === 'rm') { arr.splice(i, 1); changed(); render(); return; }
+      if (!act) el.classList.toggle('open');
+    };
+    editObject(el.querySelector('.body'), it);
+    list.appendChild(el);
+  });
+  const add = document.createElement('button'); add.className = 'add'; add.textContent = T.add;
+  add.onclick = () => { const tpl = arr.length ? blank(arr[arr.length - 1]) : { label: '', value: '' }; arr.push(tpl); changed(); render(); };
+  list.appendChild(add);
+}
+// A new list item shaped like the last one, values emptied.
+function blank(o) {
+  const n = {};
+  for (const [k, v] of Object.entries(o)) n[k] = typeof v === 'number' ? v : typeof v === 'boolean' ? v : Array.isArray(v) ? [] : v && typeof v === 'object' ? blank(v) : (k === 'unit' || k === 'style' || k === 'sub_unit') ? v : '';
+  return n;
+}
+
+// ---------------------------------------------------------------- thumbnails
+const thumbClock = () => `<span style="font:300 26px 'Segoe UI Variable Display'">10:24</span>`;
+const thumbEmpty = () => `<div style="width:100%;height:100%;background:repeating-linear-gradient(45deg,#0B0C0E 0 6px,#141518 6px 12px)"></div>`;
+const thumbCard = () => `<svg width="96" height="44"><circle cx="22" cy="22" r="16" fill="none" stroke="#FF9F43" stroke-width="4" stroke-dasharray="70 100" transform="rotate(120 22 22)"/><rect x="48" y="10" width="44" height="5" rx="2.5" fill="#3D7BFF"/><rect x="48" y="22" width="34" height="5" rx="2.5" fill="#FF9F43"/><rect x="48" y="34" width="24" height="5" rx="2.5" fill="#FF4FA3"/></svg>`;
+function thumbRings(quota) {
+  const cols = quota ? ['#FFB03D', '#7BDE6A', '#9BE25F', '#FF7A45'] : ['#5B8CFF', '#FF9F43', '#FF4FA3', '#5B8CFF'];
+  const fr = quota ? [.58, .95, .77, .3] : [.62, .35, .57, .58];
+  return `<svg width="108" height="30">${fr.map((f, k) => { const c = 2 * Math.PI * 10, a = c * 300 / 360; return `<circle cx="${14 + k * 27}" cy="15" r="10" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="3" stroke-dasharray="${a} ${c}" transform="rotate(120 ${14 + k * 27} 15)" stroke-linecap="round"/><circle cx="${14 + k * 27}" cy="15" r="10" fill="none" stroke="${cols[k]}" stroke-width="3" stroke-dasharray="${a * f} ${c}" transform="rotate(120 ${14 + k * 27} 15)" stroke-linecap="round"/>`; }).join('')}</svg>`;
+}
+
+// ---------------------------------------------------------------- changes, preview, apply
+function changed() { updateApply(); schedulePreview(); }
+function changeCount() {
+  try { const o = JSON.parse(original), n = cfg; let c = 0;
+    const pa = o.pages || [], pb = n.pages || [];
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) if (JSON.stringify(pa[i]) !== JSON.stringify(pb[i])) c++;
+    for (const k of new Set([...Object.keys(o), ...Object.keys(n)])) if (k !== 'pages' && JSON.stringify(o[k]) !== JSON.stringify(n[k])) c++;
+    return c; } catch { return 1; }
+}
+function updateApply() { const n = changeCount(); const b = $('apply'); b.disabled = n === 0; b.innerHTML = T.apply + (n ? `<small>${T.changes(n)}</small>` : ''); }
+
+let pvTimer = null, pvAsked = 0;
+function schedulePreview() { clearTimeout(pvTimer); pvTimer = setTimeout(preview, 450); }
+async function preview() {
+  pvAsked = Date.now();
+  $('wait').textContent = T.waiting;
+  try { await api('/api/preview?page=' + encodeURIComponent(page().id), JSON.stringify(cfg)); } catch (e) { $('wait').textContent = e.message; return; }
+  const asked = pvAsked;
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 250));
+    if (asked !== pvAsked) return;
+    try { const s = await (await api('/api/preview.stamp')).json(); if (s.t >= asked - 1500) { $('pv').src = '/api/preview.png?t=' + s.t; $('wait').textContent = ''; return; } } catch { }
+  }
+  $('wait').textContent = '';
+}
+async function apply() {
+  try { await api('/api/config', JSON.stringify(cfg, null, 2)); original = JSON.stringify(cfg); updateApply(); toast(T.saved); }
+  catch (e) { toast(T.saveFail + e.message, true); }
+}
+function addPage() {
+  const n = pages().length + 1;
+  pages().push({ id: 'page' + n, title: T.newPage, hotkey: '', layout: 'corners', areas: { top_left: { type: 'empty' }, top_right: { type: 'clock' }, bottom_left: { type: 'empty' }, bottom_right: { type: 'empty' } } });
+  pageIx = pages().length - 1; areaKey = null; changed(); render(); preview();
+}
+
+// ---------------------------------------------------------------- header menus and search
+function setupHeader() {
+  $('search').placeholder = T.search;
+  $('search').oninput = () => {
+    const q = $('search').value.trim().toLowerCase(), r = $('results');
+    if (!q) { r.style.display = 'none'; return; }
+    const hits = (fillSources.all || []).filter(o => (o[0] + ' ' + o[1]).toLowerCase().includes(q)).slice(0, 10);
+    r.innerHTML = hits.map(o => `<div data-s="${esc(o[0])}"><code>${esc(o[0])}</code>${esc(o[1])}<span>${fmt(o[2])}</span></div>`).join('');
+    r.style.display = hits.length ? 'block' : 'none';
+    r.querySelectorAll('div').forEach(d => d.onmousedown = () => {
+      if (lastSource) { lastSource.obj[lastSource.k] = d.dataset.s; lastSource.input.value = d.dataset.s; changed(); render(); }
+      else navigator.clipboard?.writeText(d.dataset.s);
+      r.style.display = 'none'; $('search').value = '';
+    });
+  };
+  $('search').onblur = () => setTimeout(() => $('results').style.display = 'none', 150);
+  document.addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('search').focus(); } });
+  const mm = $('moreMenu');
+  mm.innerHTML = `<div data-a="undo">${T.undo}</div><div data-a="reload">${T.reload}</div><div data-a="download">${T.download}</div>`;
+  $('more').onclick = e => { e.stopPropagation(); mm.style.display = mm.style.display === 'block' ? 'none' : 'block'; };
+  document.addEventListener('click', () => mm.style.display = 'none');
+  mm.querySelectorAll('div').forEach(d => d.onclick = async () => {
+    if (d.dataset.a === 'undo') { cfg = JSON.parse(original); areaKey = null; render(); preview(); }
+    if (d.dataset.a === 'reload') { await load(); }
+    if (d.dataset.a === 'download') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' })); a.download = 'config.json'; a.click(); }
+  });
+  $('gear').onclick = openSheet;
+  $('apply').onclick = apply;
+}
+function openSheet() {
+  const s = $('sheet');
+  cfg.usage = cfg.usage || {};
+  s.innerHTML = `<h3>${T.global}</h3><div class="rows">
+    <div class="f"><label>${T.language}</label><select id="gLang"><option value="zh-CN">中文</option><option value="en">English</option></select></div>
+    <div class="f"><label>${T.nextKey}</label><input type="text" id="gNext" value="${esc(cfg.next_page_hotkey || '')}"></div>
+    <div class="f"><label>${T.usage}</label><span class="sw${cfg.usage.enabled ? ' on' : ''}" id="gUsage"></span></div>
+    <div class="f"><label>${T.record}</label><input type="text" id="gRec" value="${esc((cfg.record || []).join(', '))}" list="sources"></div>
+  </div><p style="margin-top:20px"><button class="apply" id="gDone">${T.close}</button></p>`;
+  $('gLang').value = cfg.language || 'en';
+  $('gLang').onchange = e => { cfg.language = e.target.value; changed(); };
+  $('gNext').oninput = e => { cfg.next_page_hotkey = e.target.value; changed(); };
+  $('gUsage').onclick = e => { cfg.usage.enabled = !cfg.usage.enabled; e.target.classList.toggle('on', cfg.usage.enabled); changed(); };
+  $('gRec').oninput = e => { cfg.record = e.target.value.split(',').map(x => x.trim()).filter(Boolean); changed(); };
+  $('gDone').onclick = () => s.style.display = 'none';
+  s.style.display = 'block';
+}
+
+// ---------------------------------------------------------------- start
+async function load() {
+  try {
+    const text = await (await api('/api/config')).text();
+    cfg = JSON.parse(text);
+    original = JSON.stringify(cfg);
+  } catch (e) { $('main').innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
+  T = cfg.language === 'en' ? EN : ZH;
+  document.documentElement.lang = T === ZH ? 'zh-CN' : 'en';
+  try { for (const s of await (await api('/api/sensors')).json()) sensors[s.id] = `${s.hardware} · ${s.name}`; } catch { }
+  await pollState();
+  fillSources();
+  if (pageIx >= pages().length) pageIx = 0;
+  setupHeader();
+  render();
+  preview();
+}
+load();
+setInterval(pollState, 2000);
+setInterval(fillSources, 30000);
+</script>
+</body></html>

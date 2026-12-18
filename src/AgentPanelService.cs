@@ -11,6 +11,15 @@
 //   GET /api/sensors  [ { "id", "hardware", "name", "type", "value" } ]: every sensor, for writing a layout
 //   GET /api/series   { "step": 60, "end": unix s, "data": { source: [24 h of values, oldest first, null = none] } }
 //                     the sources of the configuration's "record", sampled once a minute (see Series)
+// The settings page (served from web\):
+//   GET  /settings            the page
+//   GET  /api/config          the configuration file as it is
+//   POST /api/config          replace it (JSON object; the previous file is kept as <file>.bak)
+//   POST /api/preview?page=id draw that page from the posted draft configuration: the renderer writes
+//                             preview.png in the log folder (it watches preview.request)
+//   GET  /api/preview.png, /api/preview.stamp   the drawing and its time (ms)
+// Requests that change something must carry "X-AgentPanel: 1" and, when the browser sends an Origin,
+// come from this service's own origin, so another web page cannot post to it from the browser.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -271,14 +280,94 @@ namespace AgentPanelService
             r.OutputStream.Close();
         }
 
+        // ------------------------------------------------------------------ settings page support
+        static string configPath = "", logsDir = "", webDir = "";
+        static int servicePort;
+        public static void SetPaths(string config, string logs, string web) { configPath = config ?? ""; logsDir = logs ?? ""; webDir = web ?? ""; }
+
+        static bool MayChange(HttpListenerRequest q)
+        {
+            if (q.Headers["X-AgentPanel"] != "1") return false;
+            var origin = q.Headers["Origin"];
+            return string.IsNullOrEmpty(origin) || origin == "http://127.0.0.1:" + servicePort.ToString(Inv);
+        }
+
+        static string Body(HttpListenerRequest q)
+        {
+            if (q.ContentLength64 > 2_000_000) throw new InvalidDataException("too large");
+            using var r = new StreamReader(q.InputStream, Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+
+        // A configuration must be one JSON object (comments and trailing commas allowed, as when read).
+        static void CheckConfig(string text)
+        {
+            var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            using var doc = System.Text.Json.JsonDocument.Parse(text, opts);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) throw new InvalidDataException("not a JSON object");
+        }
+
+        static void WriteAtomic(string path, string text)
+        {
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);   // UTF-8 without a byte order mark
+            File.Move(tmp, path, true);
+        }
+
         static void Handle(HttpListenerContext ctx)
         {
             const string Json = "application/json; charset=utf-8";
-            switch (ctx.Request.Url.AbsolutePath)
+            var q = ctx.Request;
+            string path = q.Url.AbsolutePath;
+            bool post = q.HttpMethod == "POST";
+            if (post && !MayChange(q)) { Send(ctx, 403, "text/plain", Encoding.UTF8.GetBytes("forbidden")); return; }
+            switch (path)
             {
                 case "/api/state": Send(ctx, 200, Json, stateJson); break;
                 case "/api/sensors": Send(ctx, 200, Json, SensorsJson()); break;
                 case "/api/series": Send(ctx, 200, Json, Series.Json()); break;
+                case "/settings":
+                case "/settings/":
+                    var page = Path.Combine(webDir, "settings.html");
+                    if (File.Exists(page)) Send(ctx, 200, "text/html; charset=utf-8", File.ReadAllBytes(page));
+                    else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("settings page not installed"));
+                    break;
+                case "/api/config":
+                    if (!post) { Send(ctx, 200, Json, File.ReadAllBytes(configPath)); break; }
+                    try
+                    {
+                        var text = Body(q);
+                        CheckConfig(text);
+                        File.Copy(configPath, configPath + ".bak", true);
+                        WriteAtomic(configPath, text);
+                        Log("configuration saved from the settings page");
+                        Send(ctx, 200, Json, Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    }
+                    catch (Exception ex) { Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/preview":
+                    if (!post) { Send(ctx, 405, "text/plain", Encoding.UTF8.GetBytes("POST")); break; }
+                    try
+                    {
+                        var text = Body(q);
+                        CheckConfig(text);
+                        var draft = Path.Combine(logsDir, "preview_config.json");
+                        WriteAtomic(draft, text);
+                        var pageId = q.QueryString["page"] ?? "";
+                        WriteAtomic(Path.Combine(logsDir, "preview.request"), pageId + "\n" + draft);
+                        Send(ctx, 200, Json, Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    }
+                    catch (Exception ex) { Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/preview.png":
+                    var png = Path.Combine(logsDir, "preview.png");
+                    if (File.Exists(png)) Send(ctx, 200, "image/png", File.ReadAllBytes(png)); else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("none"));
+                    break;
+                case "/api/preview.stamp":
+                    var p2 = Path.Combine(logsDir, "preview.png");
+                    long t = File.Exists(p2) ? new DateTimeOffset(File.GetLastWriteTimeUtc(p2)).ToUnixTimeMilliseconds() : 0;
+                    Send(ctx, 200, Json, Encoding.UTF8.GetBytes("{\"t\":" + t.ToString(Inv) + "}"));
+                    break;
                 default: Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); break;
             }
         }
@@ -286,6 +375,7 @@ namespace AgentPanelService
         // Start the sampler and the HTTP server; returns at once (both run on background threads).
         public static void Start(int port)
         {
+            servicePort = port;
             Sample();
             new Thread(() =>
             {
