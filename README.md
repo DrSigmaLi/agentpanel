@@ -10,9 +10,12 @@ and its tray icon shows whether everything is running.
 
 *The screenshot is drawn from `examples/demo_state.json` with `config.example.json`.*
 
-- **Light.** The whole panel, sensors included, costs about 10–13 % of one CPU core and under 250 MB of
-  memory. Fans are redrawn 30 times a second and everything else 10 times a second; disk SMART data is read every
-  30 s, and disk activity comes from Windows' performance counters.
+- **Light.** Measured on one machine (2026-12-18, 30 s per page, the machine otherwise half busy): the
+  whole panel, sensors and token-usage scanning included, costs about 17 % of one CPU core on the
+  columns or agents page and 3 % on a corners page, and about 390–440 MB of memory. Fans are redrawn
+  30 times a second, the rest of a full page 10 times a second, a corners page once a second; disk SMART
+  data is read every 30 s, and disk activity comes from Windows' performance counters. The first
+  token-usage scan of a large log history reads all of it once (67 GB in 145 s on that machine).
 - **No build step.** Three C# files are compiled by PowerShell's `Add-Type` on first start and cached, so no
   .NET SDK is needed.
 - **Laid out in JSON.** Columns, gauges, bars and the sensors behind them are set in one configuration file.
