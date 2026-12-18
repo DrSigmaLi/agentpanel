@@ -14,7 +14,10 @@
   With no -Config and no ~\.config\agentpanel\config.json yet, config.example.json is copied there first.
   The dependencies (LibreHardwareMonitor, SkiaSharp) must be in place: get_dependencies.ps1.
 
-  Remove the tasks with uninstall.ps1.
+  With remote.enabled it also adds an inbound firewall rule, "Agent Panel phone page", for remote.port
+  over TCP: Private network profile only, from the local subnet only. Without it, the rule is removed.
+
+  Remove the tasks and the rule with uninstall.ps1.
 #>
 param([string] $Config)
 $ErrorActionPreference = 'Stop'
@@ -61,6 +64,13 @@ Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Register-PanelTask $cfg.tasks.service 'agentpanel_service.ps1' '' 'Highest'
 Register-PanelTask $cfg.tasks.display 'agentpanel_display.ps1' '-Watch' 'Limited'
+$ruleName = 'Agent Panel phone page'
+Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+if ($cfg.remote.enabled) {
+    New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Action Allow -Protocol TCP `
+        -LocalPort ([int]$cfg.remote.port) -Profile Private -RemoteAddress LocalSubnet | Out-Null
+    Write-Host "firewall: $ruleName allows TCP $($cfg.remote.port) from the local subnet on Private networks"
+}
 Start-ScheduledTask -TaskName $cfg.tasks.service
 Start-ScheduledTask -TaskName $cfg.tasks.display
 Write-Host "started. Config: $($cfg.file); logs: $($cfg.paths.logs)"

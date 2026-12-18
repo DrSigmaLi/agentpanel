@@ -20,6 +20,20 @@
 //   GET  /api/preview.png, /api/preview.stamp   the drawing and its time (ms)
 // Requests that change something must carry "X-AgentPanel: 1" and, when the browser sends an Origin,
 // come from this service's own origin, so another web page cannot post to it from the browser.
+//   GET  /api/screens         the screens as the renderer last saw them (screens.json in the log folder),
+//                             for placing desktop cards: [ { number, name, primary, bounds, work, scale } ]
+// The phone page (served from web\mobile.html), on 127.0.0.1 and, when remote.enabled, on every
+// address of the machine at remote.port (a second listener that serves nothing else and only GET):
+//   GET /m                the page (no data in it)
+//   GET /m/api/layout     { "language", "columns", "pages" }: the pages it shows, read from the configuration
+//                         (only those keys: no paths, tasks or other settings leave the machine)
+//   GET /m/api/state, /m/api/series   as /api/state and /api/series
+//   GET /api/remote       (127.0.0.1 only) { "enabled", "configured", "port", "key", "addresses", "networks",
+//                         "elevated" }: what a device needs ("enabled": listening; "configured": remote.enabled is
+//                         set; "networks": each connected network and whether Windows calls it Private or Public)
+//   POST /api/remote      { "enabled": bool }: save remote.enabled and open or close the listener and the firewall
+//                         rule at once (see SetRemote)
+// On the remote listener every /m/api request must carry the access key in the header "X-AgentPanel-Key".
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -326,6 +340,17 @@ namespace AgentPanelService
                 case "/api/state": Send(ctx, 200, Json, stateJson); break;
                 case "/api/sensors": Send(ctx, 200, Json, SensorsJson()); break;
                 case "/api/series": Send(ctx, 200, Json, Series.Json()); break;
+                case "/m": case "/m/": case "/m/api/layout": case "/m/api/state": case "/m/api/series":
+                    Mobile(ctx, path); break;
+                case "/api/remote":
+                    if (!post) { Send(ctx, 200, Json, RemoteInfo()); break; }
+                    try { Send(ctx, 200, Json, SetRemote(Body(q))); }
+                    catch (Exception ex) { Log("phone page switch failed: " + ex.Message); Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/screens":
+                    var scr = Path.Combine(logsDir, "screens.json");
+                    Send(ctx, 200, Json, File.Exists(scr) ? File.ReadAllBytes(scr) : Encoding.UTF8.GetBytes("[]"));
+                    break;
                 case "/settings":
                 case "/settings/":
                     var page = Path.Combine(webDir, "settings.html");
@@ -370,6 +395,260 @@ namespace AgentPanelService
                     break;
                 default: Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); break;
             }
+        }
+
+        // ------------------------------------------------------------------ phone page
+        static string remoteKey = "", remotePages = "";
+        static int remotePort;
+        static bool remoteOn, remoteWanted;
+        static byte[] layoutJson;
+        static DateTime layoutStamp;
+        static readonly object layoutLock = new object();
+
+        // The pages the phone page shows: "language", "columns" and the enabled pages (those named in
+        // remote.pages, in that order, when it names any), read from the configuration file and cached
+        // until the file changes. Nothing else of the configuration is passed on.
+        static byte[] LayoutJson()
+        {
+            lock (layoutLock)
+            {
+                var stamp = File.GetLastWriteTimeUtc(configPath);
+                if (layoutJson != null && stamp == layoutStamp) return layoutJson;
+                var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(configPath), opts);
+                var root = doc.RootElement;
+                var want = remotePages.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).ToList();
+                var pages = new List<System.Text.Json.JsonElement>();
+                if (root.TryGetProperty("pages", out var ps) && ps.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var p in ps.EnumerateArray())
+                    {
+                        if (p.TryGetProperty("enabled", out var en) && en.ValueKind == System.Text.Json.JsonValueKind.False) continue;
+                        pages.Add(p);
+                    }
+                else
+                    using (var d2 = System.Text.Json.JsonDocument.Parse("{\"id\":\"hardware\",\"title\":\"Hardware\",\"layout\":\"columns\"}"))
+                        pages.Add(d2.RootElement.Clone());
+                string Id(System.Text.Json.JsonElement p) => p.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
+                if (want.Count > 0) pages = want.SelectMany(w => pages.Where(p => Id(p) == w)).ToList();
+                using var ms = new MemoryStream();
+                using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+                {
+                    w.WriteStartObject();
+                    w.WriteString("language", root.TryGetProperty("language", out var lang) && lang.ValueKind == System.Text.Json.JsonValueKind.String ? lang.GetString() : "auto");
+                    w.WritePropertyName("columns");
+                    if (root.TryGetProperty("columns", out var cols)) cols.WriteTo(w); else { w.WriteStartArray(); w.WriteEndArray(); }
+                    w.WritePropertyName("pages");
+                    w.WriteStartArray();
+                    foreach (var p in pages) p.WriteTo(w);
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }
+                layoutJson = ms.ToArray(); layoutStamp = stamp;
+                return layoutJson;
+            }
+        }
+
+        static void Mobile(HttpListenerContext ctx, string path)
+        {
+            const string Json = "application/json; charset=utf-8";
+            var h = ctx.Response.Headers;
+            h["X-Content-Type-Options"] = "nosniff";
+            h["Referrer-Policy"] = "no-referrer";
+            switch (path)
+            {
+                case "/m": case "/m/":
+                    var page = Path.Combine(webDir, "mobile.html");
+                    h["Content-Security-Policy"] = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:";
+                    if (File.Exists(page)) Send(ctx, 200, "text/html; charset=utf-8", File.ReadAllBytes(page));
+                    else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("phone page not installed"));
+                    break;
+                case "/m/api/layout":
+                    try { Send(ctx, 200, Json, LayoutJson()); }
+                    catch (Exception ex) { Send(ctx, 500, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("configuration: " + ex.Message)); }
+                    break;
+                case "/m/api/state": Send(ctx, 200, Json, stateJson); break;
+                case "/m/api/series": Send(ctx, 200, Json, Series.Json()); break;
+            }
+        }
+
+        // The remote listener: GET only, the phone page and its data, the data only with the key.
+        static void HandleRemote(HttpListenerContext ctx)
+        {
+            var q = ctx.Request;
+            string path = q.Url.AbsolutePath;
+            if (q.HttpMethod != "GET" && q.HttpMethod != "HEAD") { Send(ctx, 405, "text/plain", Encoding.UTF8.GetBytes("GET")); return; }
+            if (path == "/" ) { ctx.Response.Redirect("/m"); ctx.Response.Close(); return; }
+            if (path != "/m" && path != "/m/" && !path.StartsWith("/m/api/", StringComparison.Ordinal))
+            { Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); return; }
+            if (path.StartsWith("/m/api/", StringComparison.Ordinal))
+            {
+                var given = Encoding.UTF8.GetBytes(q.Headers["X-AgentPanel-Key"] ?? "");
+                var key = Encoding.UTF8.GetBytes(remoteKey);
+                if (key.Length == 0 || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(given, key))
+                { Send(ctx, 401, "text/plain", Encoding.UTF8.GetBytes("access key required")); return; }
+                if (path != "/m/api/layout" && path != "/m/api/state" && path != "/m/api/series")
+                { Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); return; }
+            }
+            Mobile(ctx, path);
+        }
+
+        // The machine's IPv4 addresses on interfaces that are up (not loopback): where a device can reach it.
+        static List<string> Addresses()
+        {
+            var list = new List<string>();
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (var a in ni.GetIPProperties().UnicastAddresses)
+                        if (a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                            list.Add(a.Address.ToString());
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        static byte[] RemoteInfo()
+        {
+            var sb = new StringBuilder("{\"enabled\":");
+            sb.Append(remoteOn ? "true" : "false");
+            sb.Append(",\"configured\":").Append(remoteWanted ? "true" : "false");
+            sb.Append(",\"port\":").Append(remotePort.ToString(Inv));
+            sb.Append(",\"key\":"); Str(sb, remoteOn ? remoteKey : "");
+            sb.Append(",\"addresses\":[");
+            var addrs = Addresses();
+            for (int i = 0; i < addrs.Count; i++) { if (i > 0) sb.Append(','); Str(sb, addrs[i]); }
+            sb.Append("],\"networks\":[");
+            var nets = Networks();
+            for (int i = 0; i < nets.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"name\":"); Str(sb, nets[i].name); sb.Append(",\"category\":"); Str(sb, nets[i].category); sb.Append('}');
+            }
+            sb.Append("],\"elevated\":").Append(elevated ? "true" : "false");
+            return Encoding.UTF8.GetBytes(sb.Append('}').ToString());
+        }
+
+        // The connected networks and what Windows calls them (Public, Private, Domain): the firewall rule opens
+        // the port on Private networks only, so a phone on a network called Public cannot reach the page.
+        static List<(string name, string category)> Networks()
+        {
+            var list = new List<(string, string)>();
+            try
+            {
+                var t = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));   // NetworkListManager
+                var nlm = Activator.CreateInstance(t);
+                var nets = (System.Collections.IEnumerable)t.InvokeMember("GetNetworks", System.Reflection.BindingFlags.InvokeMethod, null, nlm, new object[] { 1 });   // connected
+                foreach (var n in nets)
+                {
+                    var nt = n.GetType();
+                    var name = nt.InvokeMember("GetName", System.Reflection.BindingFlags.InvokeMethod, null, n, null) as string ?? "";
+                    int cat = Convert.ToInt32(nt.InvokeMember("GetCategory", System.Reflection.BindingFlags.InvokeMethod, null, n, null), Inv);
+                    list.Add((name, cat == 1 ? "Private" : cat == 2 ? "Domain" : "Public"));
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        // ------------------------------------------------------------------ turning the phone page on and off
+        // POST /api/remote { "enabled": true|false } from the settings page: remote.enabled is saved in the
+        // configuration, and the listener and the firewall rule "Agent Panel phone page" (TCP remote.port, Private
+        // networks, local subnet) are opened or closed at once. The service runs elevated, so no UAC prompt.
+        const string RuleName = "Agent Panel phone page";
+        static HttpListener remoteListener;
+
+        static string Netsh(string args)
+        {
+            var psi = new ProcessStartInfo("netsh.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using var p = Process.Start(psi);
+            var o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit(10000);
+            return p.ExitCode == 0 ? null : o.Trim();
+        }
+
+        static byte[] SetRemote(string body)
+        {
+            var opts = new System.Text.Json.Nodes.JsonNodeOptions();
+            var docOpts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            bool on;
+            using (var req = System.Text.Json.JsonDocument.Parse(body)) on = req.RootElement.GetProperty("enabled").GetBoolean();
+            if (!elevated) throw new InvalidOperationException("the data service is not elevated: it cannot open the firewall");
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(configPath), opts, docOpts).AsObject();
+            if (root["remote"] is not System.Text.Json.Nodes.JsonObject remote) { remote = new System.Text.Json.Nodes.JsonObject(); root["remote"] = remote; }
+            int port = remote["port"] is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<int>(out var pi) ? pi : 8831;
+            remote["enabled"] = on;
+            File.Copy(configPath, configPath + ".bak", true);
+            WriteAtomic(configPath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            remoteWanted = on;
+            Netsh("advfirewall firewall delete rule name=\"" + RuleName + "\"");   // fails harmlessly when there is none
+            if (on)
+            {
+                var err = Netsh("advfirewall firewall add rule name=\"" + RuleName + "\" dir=in action=allow protocol=TCP localport=" + port.ToString(Inv)
+                                + " profile=private remoteip=localsubnet");
+                if (err != null) throw new InvalidOperationException("firewall rule not added: " + err);
+                if (!remoteOn)
+                {
+                    var e = StartRemote(port, LoadKey(Path.Combine(logsDir, "remote_key.txt")));
+                    if (e != null) throw new InvalidOperationException("phone page not started: " + e);
+                }
+                Log("phone page turned on from the settings page");
+            }
+            else
+            {
+                try { remoteListener?.Stop(); remoteListener?.Close(); } catch { }
+                remoteListener = null; remoteOn = false;
+                Log("phone page turned off from the settings page");
+            }
+            return RemoteInfo();
+        }
+
+        // The access key from keyFile, made (24 random bytes, URL-safe base64) when the file is missing.
+        public static string LoadKey(string keyFile)
+        {
+            if (File.Exists(keyFile))
+            {
+                var k = File.ReadAllText(keyFile).Trim();
+                if (k.Length >= 16) return k;
+            }
+            var b = System.Security.Cryptography.RandomNumberGenerator.GetBytes(24);
+            var key = Convert.ToBase64String(b).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+            WriteAtomic(keyFile, key);
+            Log("made a new access key for the phone page");
+            return key;
+        }
+
+        // The pages the phone page shows (comma-separated ids; empty = every enabled page), for both listeners.
+        public static void SetMobilePages(string pages, bool wanted) { remotePages = pages ?? ""; remoteWanted = wanted; layoutJson = null; }
+
+        // Serve the phone page on every address of the machine at port. Needs the process to be elevated
+        // (an HttpListener on "+" needs administrator rights or a URL reservation) and an inbound firewall
+        // rule for the port (install.ps1 adds one when remote.enabled). Returns an error, or null.
+        public static string StartRemote(int port, string key)
+        {
+            if (string.IsNullOrEmpty(key) || key.Length < 16) return "no access key";
+            remoteKey = key; remotePort = port;
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://+:" + port.ToString(Inv) + "/");
+            try { listener.Start(); }
+            catch (Exception ex) { return ex.Message; }
+            remoteListener = listener;
+            remoteOn = true;
+            Log("phone page listening on port " + port.ToString(Inv) + " of every address");
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch (Exception ex) { if (remoteListener == listener) { Log("remote listener stopped: " + ex.Message); remoteOn = false; } return; }
+                    try { HandleRemote(ctx); } catch { try { ctx.Response.Abort(); } catch { } }
+                }
+            }) { IsBackground = true, Name = "http-remote" }.Start();
+            return null;
         }
 
         // Start the sampler and the HTTP server; returns at once (both run on background threads).

@@ -4,10 +4,11 @@
 # Every setting has a default here, so a configuration file only needs what differs.
 $script:PanelDefaults = @{
     port      = 8830
-    language  = 'en'
+    language  = 'auto'   # 'en', 'zh-CN', or 'auto': Chinese when Windows' display language is Chinese
     paths     = @{
         lhm   = '~/.local/share/agentpanel/lhm'
         skia  = '~/.local/share/agentpanel/skia'
+        webview2 = '~/.local/share/agentpanel/webview2'
         build = '~/.local/share/agentpanel/build'
         logs  = '~/.config/agentpanel'
         data  = '~/.local/share/agentpanel/data'
@@ -20,7 +21,10 @@ $script:PanelDefaults = @{
     sensors   = @{ skip_hardware = @(); storage_seconds = 30 }
     external  = @{ registry_key = 'HKCU\SOFTWARE\HWiNFO64\VSB'; value_prefix = 'ValueRaw' }
     disks     = @{ min_size_gb = 100; labels = @{} }
-    alternate = $null
+    # The phone page on the local network (off unless enabled): http://<this PC>:<port>/m. Every data
+    # request must carry the access key, kept in <paths.logs>\remote_key.txt, made on first start.
+    # pages: the page ids it shows, in order (empty = every enabled page).
+    remote    = @{ enabled = $false; port = 8831; pages = @() }
 }
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot

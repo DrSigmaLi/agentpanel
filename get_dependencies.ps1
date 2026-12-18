@@ -1,10 +1,14 @@
 <#
 .SYNOPSIS
-  Download the two libraries Agent Panel loads, from nuget.org, into the folders the configuration names.
+  Download the libraries Agent Panel loads, from nuget.org, into the folders the configuration names.
 
 .DESCRIPTION
-  paths.lhm    LibreHardwareMonitorLib (MPL-2.0) and the packages it depends on, managed DLLs only
-  paths.skia   SkiaSharp (MIT): SkiaSharp.dll and the native libSkiaSharp.dll for this processor
+  paths.lhm       LibreHardwareMonitorLib (MPL-2.0) and the packages it depends on, managed DLLs only
+  paths.skia      SkiaSharp (MIT): SkiaSharp.dll and the native libSkiaSharp.dll for this processor
+  paths.webview2  Microsoft.Web.WebView2 (Microsoft's licence, redistributable): the WinForms and Core DLLs and
+                  WebView2Loader.dll, for the settings window. Windows 11 has the WebView2 Runtime it uses;
+                  without these files the settings open in the default browser instead
+  -Only lhm,skia,webview2 downloads just those (the running panel keeps its loaded DLLs locked).
 
   Each package is read in memory from https://api.nuget.org/v3-flatcontainer/ and only its DLLs are
   written; nothing else is unpacked. Packages named System.* and Microsoft.* are skipped: PowerShell's
@@ -14,7 +18,9 @@
 param(
     [string] $Config,
     [string] $LhmVersion = '0.9.5',
-    [string] $SkiaVersion = '3.119.1'
+    [string] $SkiaVersion = '3.119.1',
+    [string] $WebView2Version = '1.0.4402.50',
+    [string[]] $Only = @('lhm', 'skia', 'webview2')
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
@@ -69,6 +75,7 @@ function Get-Dependencies($Zip) {
 }
 
 # ------------------------------------------------------------------ LibreHardwareMonitor and what it needs
+if ($Only -contains 'lhm') {
 Write-Host "LibreHardwareMonitorLib $LhmVersion -> $($cfg.paths.lhm)"
 $seen = @{}
 $queue = [Collections.Generic.Queue[object]]::new()
@@ -83,8 +90,10 @@ while ($queue.Count) {
         foreach ($d in @(Get-Dependencies $zip)) { $queue.Enqueue($d) }
     } finally { $zip.Dispose() }
 }
+}
 
 # ------------------------------------------------------------------ SkiaSharp
+if ($Only -contains 'skia') {
 Write-Host "SkiaSharp $SkiaVersion -> $($cfg.paths.skia)"
 $zip = Get-Package 'SkiaSharp' $SkiaVersion
 try { Save-Lib $zip $cfg.paths.skia } finally { $zip.Dispose() }
@@ -94,6 +103,27 @@ try {
     if (-not $native) { throw "no libSkiaSharp.dll for $rid in SkiaSharp.NativeAssets.Win32 $SkiaVersion" }
     Save-Entry $native $cfg.paths.skia
 } finally { $zip.Dispose() }
+}
+
+# ------------------------------------------------------------------ WebView2 (the settings window)
+if ($Only -contains 'webview2') {
+Write-Host "Microsoft.Web.WebView2 $WebView2Version -> $($cfg.paths.webview2)"
+$zip = Get-Package 'Microsoft.Web.WebView2' $WebView2Version
+try {
+    foreach ($name in 'Microsoft.Web.WebView2.WinForms.dll', 'Microsoft.Web.WebView2.Core.dll') {
+        # the .NET (Core) build, wherever this version keeps it (lib/ or lib_manual/, netcoreapp3.0 or net*)
+        $e = $zip.Entries | Where-Object { $_.Name -eq $name -and $_.FullName -match '/(netcoreapp|net\d)[^/]*/' -and $_.FullName -notmatch 'net4' } |
+             Sort-Object FullName | Select-Object -First 1
+        if (-not $e) { throw "no .NET build of $name in Microsoft.Web.WebView2 $WebView2Version" }
+        Write-Host "    $($e.FullName)"
+        Save-Entry $e $cfg.paths.webview2
+    }
+    $loader = $zip.Entries | Where-Object { $_.FullName -eq "runtimes/$rid/native/WebView2Loader.dll" }
+    if (-not $loader) { throw "no WebView2Loader.dll for $rid in Microsoft.Web.WebView2 $WebView2Version" }
+    Save-Entry $loader $cfg.paths.webview2
+} finally { $zip.Dispose() }
+}
 
 Write-Host 'done:'
-Get-ChildItem -LiteralPath $cfg.paths.lhm, $cfg.paths.skia -Filter *.dll | ForEach-Object { "  $($_.FullName)" }
+foreach ($k in $Only) { if ($cfg.paths[$k] -and (Test-Path -LiteralPath $cfg.paths[$k])) {
+    Get-ChildItem -LiteralPath $cfg.paths[$k] -Filter *.dll | ForEach-Object { "  $($_.FullName)" } } }

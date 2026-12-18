@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- **Languages.** English and Chinese throughout: the panel and desktop cards (the renderer's own words and dates), the
+  phone page, the settings (field names in English too) and the tray menu. `language` defaults to `"auto"`: Windows'
+  display language, a phone's own on the phone page. A change takes effect at once (the menu is rebuilt, the settings
+  page reloads, the renderer restarts).
+
+- **Display mode.** A tray submenu chooses where the panel shows: the full-screen panel on any screen (`panel.screen`;
+  a screen of another shape gets the panel scaled to fit and centred) or none, the desktop cards on any screen or
+  none, and phones and tablets. The settings window's **Phone** tab turns the phone page on and off at once (the
+  elevated data service opens the listener and the firewall rule; `POST /api/remote`), shows a QR code to scan, and
+  warns when the network is Public. `agentpanel_display.ps1 -Settings -Section phone|desktop` opens it at a tab.
+
+- **Settings window.** The settings open in a window of their own (WebView2, `agentpanel_display.ps1 -Settings`): one at a
+  time, its own taskbar icon, dark title bar, size and place kept. `get_dependencies.ps1` fetches the WebView2 DLLs
+  (`-Only` picks packages); without them the settings open in the browser as before.
+- **Tray menu.** Reordered by use (status, Open settings, Page, Show on desktop, Pause; Troubleshoot ▸; Quit) and drawn
+  in the Windows 11 style, dark or light with the system. A left click opens the settings.
+- **Controller.** Ends a renderer left running by an earlier controller before starting its own, with one WMI query.
+- **Removed:** switching to another panel program (`alternate`, `switch_panel.ps1` and its menu item).
+
+- **Desktop mode.** `desktop` puts corner areas on any screen as small topmost, click-through cards: clear of the taskbar,
+  scaled with the screen, faded under the mouse, hidden behind a full-screen window, toggled by a hotkey or the tray
+  menu. Without a bar screen the renderer draws only these. Three arrangements: `corners`, `group` (all at one anchor,
+  vertical or horizontal) and `free` (anchor plus offset). The settings page's **Desktop** tab draws the chosen screen
+  to scale and places the cards by dragging. The renderer writes the screens to `screens.json`, served as `/api/screens`.
+
+- **Phone page.** `/m` shows the pages on a phone or tablet, laid out for its screen. With `remote.enabled` the data
+  service also serves it on `remote.port` of every address: GET only, each data request with an access key, and
+  `install.ps1` adds a firewall rule for Private networks and the local subnet.
+
 ## 0.1.0 — 2026-12-18
 
 First public release.

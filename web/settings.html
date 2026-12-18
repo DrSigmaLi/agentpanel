@@ -87,6 +87,54 @@ h4 span { color: var(--text); } h4 em { font-style: normal; color: var(--faint);
 .sheet { position: fixed; right: 0; top: 0; bottom: 0; width: 420px; background: var(--s1); box-shadow: -20px 0 60px rgba(0,0,0,.5); padding: 24px; z-index: 10; display: none; overflow: auto; }
 .sheet h3 { margin: 0 0 16px; font: 600 18px "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI"; }
 .error { color: var(--bad); padding: 40px; }
+/* Desktop tab: the chosen screen drawn to scale, cards placed by the same rules as the renderer, dragged with
+   the pointer (after Windows' own display arrangement and the widget editors of Rainmeter and NZXT CAM). */
+.seg { display: flex; gap: 2px; background: var(--s1); padding: 4px; border-radius: 10px; }
+.seg button { border: 0; background: none; color: var(--dim); padding: 6px 14px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+.seg button.sel { background: var(--s3); color: var(--text); }
+.deskbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; color: var(--dim); font-size: 13px; }
+.deskbar select { background: transparent; border: 0; color: var(--text); outline: none; }
+.deskbar select option { background: var(--s2); }
+.screen { position: relative; width: 100%; border-radius: 12px; overflow: hidden; touch-action: none; user-select: none;
+  background: radial-gradient(120% 90% at 30% 20%, #2B2A33 0%, #17171C 60%, #101014 100%); box-shadow: 0 0 0 1px var(--hair), 0 20px 60px rgba(0,0,0,.45); }
+.screen .bar { position: absolute; background: rgba(255,255,255,.06); }
+.screen .anchor { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 5px; background: rgba(255,255,255,.18); display: none; pointer-events: none; }
+.screen.dragging .anchor { display: block; }
+.screen .anchor.hot { background: var(--acc); box-shadow: 0 0 0 4px rgba(242,169,59,.25); }
+.dcard { position: absolute; cursor: grab; transform-origin: 0 0; }
+.dcard.sel .face { box-shadow: 0 0 0 2px var(--acc), 0 0 0 6px rgba(242,169,59,.18); }
+.dcard.drag { cursor: grabbing; opacity: .92; z-index: 3; }
+.face { width: 380px; height: 120px; border-radius: 16px; background: rgba(16,17,21,.84); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09); position: relative; color: #fff; font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+.face.bare { background: none; box-shadow: none; text-shadow: 0 1px 2px rgba(0,0,0,.8); }
+.face .ft { position: absolute; left: 20px; top: 8px; font: 600 13px "Segoe UI"; color: rgba(255,255,255,.86); }
+.face .rg { position: absolute; top: 24px; left: 0; right: 0; display: flex; justify-content: center; gap: 12px; }
+.face .rg div { width: 64px; text-align: center; font-size: 12px; color: rgba(255,255,255,.86); }
+.face .tm { position: absolute; top: 6px; font: 300 54px "Segoe UI Variable Display", "Segoe UI"; line-height: 1.1; }
+.face .dt { position: absolute; top: 80px; font-size: 16px; color: rgba(255,255,255,.86); }
+.deskhint { color: var(--faint); font-size: 12px; margin: 10px 2px 0; }
+.cards { display: flex; flex-direction: column; gap: 6px; }
+.crow { display: flex; align-items: center; gap: 10px; background: var(--s1); border-radius: 10px; padding: 8px 12px; cursor: pointer; }
+.crow.sel { background: var(--accSoft); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.crow .t { flex: 1; } .crow .k { color: var(--faint); font-size: 12px; }
+.crow button { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+.crow button:hover { background: var(--s3); color: var(--text); }
+/* Phone tab: one switch, then a QR code to scan and the steps beside it (after how Windows' "Phone Link" and
+   Chromecast-style apps pair a device: show a code, the phone scans it, nothing typed). */
+.phone { max-width: 980px; margin: 8px auto 0; }
+.phone .top { display: flex; align-items: center; gap: 14px; background: var(--s1); border-radius: 14px; padding: 18px 20px; }
+.phone .top .t { flex: 1; } .phone .top b { font-size: 16px; font-weight: 600; } .phone .top p { margin: 4px 0 0; color: var(--dim); font-size: 13px; }
+.phone .body { display: grid; grid-template-columns: 300px 1fr; gap: 28px; margin-top: 18px; align-items: start; }
+.phone .qr { background: #fff; border-radius: 14px; padding: 14px; }
+.phone .qr svg { display: block; width: 100%; height: auto; }
+.phone ol { margin: 0; padding-left: 20px; color: var(--dim); line-height: 1.9; }
+.phone ol b { color: var(--text); font-weight: 600; }
+.phone .links { margin-top: 18px; }
+.phone .link { display: flex; align-items: center; gap: 10px; background: var(--s1); border-radius: 10px; padding: 8px 12px; margin-top: 6px; cursor: pointer; }
+.phone .link.sel { box-shadow: inset 0 0 0 1.5px var(--acc); }
+.phone .link code { flex: 1; font: 12px Consolas, monospace; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone .link button { border: 0; background: var(--s3); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.phone .warn { margin-top: 14px; background: rgba(255,106,106,.1); color: #FFB4B4; border-radius: 10px; padding: 10px 14px; font-size: 13px; }
+.phone .muted { color: var(--faint); font-size: 12px; margin-top: 14px; line-height: 1.6; }
 </style></head>
 <body>
 <header>
@@ -101,10 +149,20 @@ h4 span { color: var(--text); } h4 em { font-style: normal; color: var(--faint);
 <main id="main">
   <div class="preview" id="preview"><img id="pv" alt=""><span class="wait" id="wait"></span></div>
   <div class="pagebar" id="pagebar"></div>
-  <div class="lower">
+  <div class="lower" id="lower">
     <div><h4 id="galleryTitle"></h4><div id="gallery"></div></div>
     <div><h4 id="dataTitle"></h4><div id="editor"></div></div>
   </div>
+  <section id="phone" hidden></section>
+  <section id="desk" hidden>
+    <div class="deskbar" id="deskbar"></div>
+    <div class="screen" id="screen"></div>
+    <div class="deskhint" id="deskhint"></div>
+    <div class="lower">
+      <div><h4 id="deskCardsTitle"></h4><div id="deskCards"></div><h4 id="deskKindTitle" style="margin-top:22px"></h4><div id="deskKinds"></div></div>
+      <div><h4 id="deskDataTitle"></h4><div id="deskEditor"></div></div>
+    </div>
+  </section>
 </main>
 <div class="sheet" id="sheet"></div>
 <div class="toast" id="toast"></div>
@@ -120,10 +178,25 @@ const ZH = {
   fixed: '这一块的种类是固定的，在右边改它显示的内容。', noArea: '先在上面的预览里选一块。',
   enabled: '启用', title: '名称', hotkey: '快捷键', layout: '布局', add: '＋ 添加', remove: '删除', up: '上移', down: '下移',
   layouts: { columns: '硬件栏', corners: '四个角', agents: 'Agent 卡片' }, global: '全局设置', language: '语言', nextKey: '下一页快捷键',
-  usage: '扫描 token 用量', record: '每分钟记录的数据', close: '完成', waiting: '正在绘制预览…', newPage: '新页面',
+  followSystem: '跟随系统', usage: '扫描 token 用量', record: '每分钟记录的数据', close: '完成', waiting: '正在绘制预览…', newPage: '新页面',
   corners: { top_left: '左上角', top_right: '右上角', bottom_left: '左下角', bottom_right: '右下角' },
   types: { clock: '时钟', quota: 'Agent 额度', device: '设备圆环', empty: '留空', rings: '圆环格', devicecol: 'CPU / GPU 卡', clock_storage: '时钟和磁盘' },
   agentCard: i => `Agent 卡片 ${i + 1}`, footer: i => `底栏 ${i + 1}`, devices: '设备栏', column: i => `第 ${i + 1} 栏`,
+  phone: '手机', phoneTitle: '在手机或平板上显示', phoneSub: '同一个网络里的设备用浏览器打开面板，按设备屏幕重新排版，每 2 秒刷新。',
+  phoneSteps: ['手机连上和这台电脑<b>同一个 Wi-Fi</b>', '用手机<b>相机扫描</b>左边的二维码', '在浏览器菜单里选<b>“添加到主屏幕”</b>，以后从桌面图标打开', '想一直亮着：把设备的自动锁屏设为“永不”，或用 kiosk 浏览器'],
+  phoneLinks: '其他地址（点一下换二维码）', copy: '复制', copied: '已复制',
+  phonePublic: n => `Windows 把网络“${n}”设为<b>公用网络</b>，防火墙只在专用网络上开放这个端口，手机会连不上。在 设置 → 网络和 Internet → 这个网络 里把它改成“专用网络”。`,
+  phoneNotElevated: '数据服务没有提权，无法打开防火墙。请在托盘菜单里选“故障排除 → 重新启动数据服务”。',
+  phoneOffNote: '打开后，同一个网络里的设备都能看到面板上的数值（明文 HTTP）。读取数据需要访问密钥，密钥包含在二维码里；设置和修改只能在这台电脑上进行。',
+  phoneKeyNote: '二维码里含访问密钥。别把截图发给别人；如果泄露了，删掉日志文件夹里的 remote_key.txt 再重启数据服务，就会换一个新密钥。',
+  phoneFail: '没有切换：',
+  desk: '桌面', applyDesk: '应用到桌面', savedDesk: '已应用，桌面卡片几秒内更新', deskScreen: '屏幕', primary: '主屏', deskFull: '全屏时隐藏', deskBackdrop: '深色底板',
+  arrange: { corners: '分散到各角', group: '集中一处', free: '自由摆放' }, vertical: '竖排', horizontal: '横排',
+  anchors: { top_left: '左上角', top: '上边中间', top_right: '右上角', left: '左边中间', center: '正中', right: '右边中间', bottom_left: '左下角', bottom: '下边中间', bottom_right: '右下角' },
+  deskHint: { corners: '把卡片拖到任意一个角；同一个角的卡片会依次叠放。', group: '拖动任意一张卡片可以把整组移到别处：四个角、四条边的中点或正中。',
+    free: '把卡片拖到任意位置，靠近边缘会自动吸附。位置按最近的角或边记录，换分辨率后相对位置不变。' },
+  deskCards: '卡片', deskKind: '卡片内容', addCard: '＋ 添加卡片', card: i => `卡片 ${i + 1}`, deskOff: '桌面模式未启用：打开左上角的开关后，应用即可显示。',
+  noScreens: '还没有屏幕信息：渲染器启动后会写入，按示意的 1920×1080 显示。',
 };
 const EN = {
   running: 'running', elevated: 'elevated', notElevated: 'data service not elevated', noData: 'data service not answering',
@@ -133,10 +206,25 @@ const EN = {
   fixed: 'This area has a fixed kind: change what it shows on the right.', noArea: 'Pick an area in the preview first.',
   enabled: 'On', title: 'Name', hotkey: 'Hotkey', layout: 'Layout', add: '+ Add', remove: 'Remove', up: 'Up', down: 'Down',
   layouts: { columns: 'columns', corners: 'corners', agents: 'agents' }, global: 'Global settings', language: 'Language', nextKey: 'Next page hotkey',
-  usage: 'Scan token usage', record: 'Recorded every minute', close: 'Done', waiting: 'Drawing preview…', newPage: 'New page',
+  followSystem: 'Follow Windows', usage: 'Scan token usage', record: 'Recorded every minute', close: 'Done', waiting: 'Drawing preview…', newPage: 'New page',
   corners: { top_left: 'top left', top_right: 'top right', bottom_left: 'bottom left', bottom_right: 'bottom right' },
   types: { clock: 'Clock', quota: 'Agent quota', device: 'Device rings', empty: 'Empty', rings: 'Ring grid', devicecol: 'CPU / GPU card', clock_storage: 'Clock and disks' },
   agentCard: i => `Agent card ${i + 1}`, footer: i => `Footer ${i + 1}`, devices: 'Devices', column: i => `Column ${i + 1}`,
+  phone: 'Phone', phoneTitle: 'Show on a phone or tablet', phoneSub: 'Devices on the same network open the panel in their browser, laid out for their screen, refreshed every 2 s.',
+  phoneSteps: ['Join the phone to the <b>same Wi-Fi</b> as this PC', '<b>Scan the code</b> on the left with the phone\'s camera', 'In the browser menu choose <b>Add to Home screen</b>, then open it from there', 'To keep it on: set the device\'s auto-lock to never, or use a kiosk browser'],
+  phoneLinks: 'Other addresses (click one to show its code)', copy: 'Copy', copied: 'Copied',
+  phonePublic: n => `Windows calls the network “${n}” <b>Public</b>. The firewall opens the port on Private networks only, so a phone cannot connect. Make it Private in Settings → Network & internet.`,
+  phoneNotElevated: 'The data service is not elevated, so it cannot open the firewall. Choose Troubleshoot → Restart the data service in the tray menu.',
+  phoneOffNote: 'Once on, any device on the same network can see the panel\'s values (plain HTTP). Reading them needs an access key, which the code carries; settings can only be changed on this PC.',
+  phoneKeyNote: 'The code carries the access key: do not share a picture of it. If it leaks, delete remote_key.txt in the log folder and restart the data service for a new key.',
+  phoneFail: 'Not switched: ',
+  desk: 'Desktop', applyDesk: 'Apply to desktop', savedDesk: 'Applied: the desktop cards update in a few seconds', deskScreen: 'Screen', primary: 'main screen', deskFull: 'Hide in full screen', deskBackdrop: 'Dark card',
+  arrange: { corners: 'Corners', group: 'Grouped', free: 'Free' }, vertical: 'Vertical', horizontal: 'Horizontal',
+  anchors: { top_left: 'top left', top: 'top middle', top_right: 'top right', left: 'left middle', center: 'centre', right: 'right middle', bottom_left: 'bottom left', bottom: 'bottom middle', bottom_right: 'bottom right' },
+  deskHint: { corners: 'Drag a card to any corner; cards sharing a corner stack.', group: 'Drag any card to move the whole group: a corner, the middle of an edge, or the centre.',
+    free: 'Drag cards anywhere; they snap to the edges. A position is kept relative to the nearest corner or edge, so it holds when the resolution changes.' },
+  deskCards: 'Cards', deskKind: 'Card content', addCard: '+ Add card', card: i => `Card ${i + 1}`, deskOff: 'Desktop mode is off: turn on the switch at the top left, then apply.',
+  noScreens: 'No screen list yet: the renderer writes it when it starts. Shown as 1920×1080.',
 };
 // Field names in the editor
 const FIELD_ZH = { label: '名称', value: '数值来源', unit: '单位', style: '样式', sub: '副数值', sub_unit: '副数值单位', sub_decimals: '副数值小数位',
@@ -146,11 +234,23 @@ const FIELD_ZH = { label: '名称', value: '数值来源', unit: '单位', style
   rings: '圆环', cells: '圆环格', bars: '磁盘条', rows: '数值行', fans: '风扇', x: '横坐标 px', offline: '离线判断', inner: '环内小字',
   inner_ring: '内环', ring: '环的数值', label_color: '名称颜色', sub_faint: '副文字变淡', load: '负载', temperature: '温度', power: '功耗',
   history: '曲线', card_fan: '显卡风扇', used: '已用', read: '读', write: '写', source: '来源', divide: '除以', missing: '无数据时显示' };
+const FIELD_EN = { label: 'Label', value: 'Value source', unit: 'Unit', style: 'Style', sub: 'Second value', sub_unit: 'Second value unit',
+  sub_decimals: 'Second value decimals', decimals: 'Decimals', min: 'Minimum', max: 'Maximum', title: 'Title', name: 'Name', org: 'Note',
+  left7: '7-day left %', week_left: 'Week time left %', reset7: '7-day reset time', left5: '5 h left %', window5: '5 h window left %',
+  reset5: '5 h reset time', chart: 'Chart', series: 'Recorded value', invert: 'Draw as used (100 − value)', usage: 'Token usage source',
+  detail: 'Show in / out / cache', from: 'From card', to: 'To card', items: 'Values', rings: 'Rings', cells: 'Ring cells', bars: 'Disk bars',
+  rows: 'Value rows', fans: 'Fans', x: 'X position (px)', offline: 'Offline when', inner: 'Text inside the ring', inner_ring: 'Inner ring',
+  ring: 'Ring value', label_color: 'Label colour', sub_faint: 'Second text dimmed', load: 'Load', temperature: 'Temperature', power: 'Power',
+  history: 'Graph', card_fan: 'Graphics card fan', used: 'Used', read: 'Read', write: 'Write', source: 'Source', divide: 'Divide by',
+  missing: 'Shown without data' };
+// "language": "zh-CN", "en", or "auto" / none: the language Windows shows (WebView2 reports it as the browser's).
+const resolveLang = l => !l || l === 'auto' ? (/^zh/i.test(navigator.language || '') ? 'zh-CN' : 'en') : (/^zh/i.test(l) ? 'zh-CN' : 'en');
 const SOURCE_KEYS = /^(value|sub|ring|inner_ring|left7|week_left|reset7|left5|window5|reset5|series|load|temperature|power|history|card_fan|used|read|write|source|offline)$/;
 let T = ZH;
 
 // ---------------------------------------------------------------- state
 let cfg = null, original = '', state = {}, sensors = {}, pageIx = 0, areaKey = null, lastSource = null;
+let deskMode = location.hash === '#desktop', phoneMode = location.hash === '#phone', deskSel = 0, screens = [], remote = null, qrAddr = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function toast(msg, bad) { const t = $('toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 3500); }
@@ -188,6 +288,7 @@ async function pollState() {
       const v = liveValue(el.dataset.live);
       el.textContent = fmt(v); el.classList.toggle('miss', v === undefined);
     });
+    if (deskMode && !deskDragging && cfg) drawScreen();
   } catch { $('dot').className = 'dot bad'; $('status').textContent = T.noData; }
 }
 
@@ -239,10 +340,20 @@ function areas() {
 // ---------------------------------------------------------------- drawing the page
 function render() {
   const ps = pages();
-  $('tabs').innerHTML = ps.map((p, i) => `<button class="tab${i === pageIx ? ' sel' : ''}${p.enabled === false ? ' off' : ''}" data-i="${i}">${esc(p.title || p.id)}<span class="k">${esc(p.hotkey || '')}</span></button>`).join('')
-    + `<button class="tab" id="addPage">＋</button>`;
-  document.querySelectorAll('.tab[data-i]').forEach(b => b.onclick = () => { pageIx = +b.dataset.i; areaKey = null; render(); preview(); });
-  $('addPage').onclick = addPage;
+  $('tabs').innerHTML = ps.map((p, i) => `<button class="tab${!deskMode && !phoneMode && i === pageIx ? ' sel' : ''}${p.enabled === false ? ' off' : ''}" data-i="${i}">${esc(p.title || p.id)}<span class="k">${esc(p.hotkey || '')}</span></button>`).join('')
+    + `<button class="tab" id="addPage">＋</button>`
+    + `<button class="tab${deskMode ? ' sel' : ''}${cfg.desktop?.enabled ? '' : ' off'}" id="deskTab">${T.desk}<span class="k">${esc(cfg.desktop?.hotkey || '')}</span></button>`
+    + `<button class="tab${phoneMode ? ' sel' : ''}${remote?.enabled ? '' : ' off'}" id="phoneTab">${T.phone}</button>`;
+  document.querySelectorAll('.tab[data-i]').forEach(b => b.onclick = () => { deskMode = phoneMode = false; pageIx = +b.dataset.i; areaKey = null; render(); preview(); });
+  $('addPage').onclick = () => { deskMode = phoneMode = false; addPage(); };
+  $('deskTab').onclick = () => { deskMode = true; phoneMode = false; render(); };
+  $('phoneTab').onclick = () => { phoneMode = true; deskMode = false; render(); loadRemote(); };
+  for (const id of ['preview', 'pagebar', 'lower']) $(id).hidden = deskMode || phoneMode;
+  $('desk').hidden = !deskMode;
+  $('phone').hidden = !phoneMode;
+  $('apply').hidden = phoneMode;   // the phone switch applies at once
+  if (deskMode) { renderDesk(); updateApply(); return; }
+  if (phoneMode) { renderPhone(); return; }
   const p = page();
   $('pagebar').innerHTML = `
     <span class="pill">${T.enabled} <span class="sw${p.enabled === false ? '' : ' on'}" id="pgOn"></span></span>
@@ -325,7 +436,7 @@ function quotaTemplate() {
 }
 
 // ---------------------------------------------------------------- generic editor
-function fieldLabel(k) { return T === ZH ? (FIELD_ZH[k] || k) : k; }
+function fieldLabel(k) { return (T === ZH ? FIELD_ZH : FIELD_EN)[k] || k; }
 function editObject(host, obj, skip = []) {
   for (const k of Object.keys(obj)) {
     if (skip.includes(k)) continue;
@@ -413,7 +524,7 @@ function thumbRings(quota) {
 }
 
 // ---------------------------------------------------------------- changes, preview, apply
-function changed() { updateApply(); schedulePreview(); }
+function changed() { if (deskMode) deskEdit(); updateApply(); schedulePreview(); }
 function changeCount() {
   try { const o = JSON.parse(original), n = cfg; let c = 0;
     const pa = o.pages || [], pb = n.pages || [];
@@ -421,11 +532,12 @@ function changeCount() {
     for (const k of new Set([...Object.keys(o), ...Object.keys(n)])) if (k !== 'pages' && JSON.stringify(o[k]) !== JSON.stringify(n[k])) c++;
     return c; } catch { return 1; }
 }
-function updateApply() { const n = changeCount(); const b = $('apply'); b.disabled = n === 0; b.innerHTML = T.apply + (n ? `<small>${T.changes(n)}</small>` : ''); }
+function updateApply() { const n = changeCount(); const b = $('apply'); b.disabled = n === 0; b.innerHTML = (deskMode ? T.applyDesk : T.apply) + (n ? `<small>${T.changes(n)}</small>` : ''); }
 
 let pvTimer = null, pvAsked = 0;
 function schedulePreview() { clearTimeout(pvTimer); pvTimer = setTimeout(preview, 450); }
 async function preview() {
+  if (deskMode || phoneMode) return;
   pvAsked = Date.now();
   $('wait').textContent = T.waiting;
   try { await api('/api/preview?page=' + encodeURIComponent(page().id), JSON.stringify(cfg)); } catch (e) { $('wait').textContent = e.message; return; }
@@ -438,8 +550,11 @@ async function preview() {
   $('wait').textContent = '';
 }
 async function apply() {
-  try { await api('/api/config', JSON.stringify(cfg, null, 2)); original = JSON.stringify(cfg); updateApply(); toast(T.saved); }
-  catch (e) { toast(T.saveFail + e.message, true); }
+  const langBefore = resolveLang(JSON.parse(original).language);
+  try { await api('/api/config', JSON.stringify(cfg, null, 2)); original = JSON.stringify(cfg); updateApply(); toast(deskMode ? T.savedDesk : T.saved); }
+  catch (e) { toast(T.saveFail + e.message, true); return; }
+  // another language: show the page in it at once (the tray menu and the panel follow by themselves)
+  if (resolveLang(cfg.language) !== langBefore) setTimeout(() => location.reload(), 600);
 }
 function addPage() {
   const n = pages().length + 1;
@@ -469,7 +584,7 @@ function setupHeader() {
   $('more').onclick = e => { e.stopPropagation(); mm.style.display = mm.style.display === 'block' ? 'none' : 'block'; };
   document.addEventListener('click', () => mm.style.display = 'none');
   mm.querySelectorAll('div').forEach(d => d.onclick = async () => {
-    if (d.dataset.a === 'undo') { cfg = JSON.parse(original); areaKey = null; render(); preview(); }
+    if (d.dataset.a === 'undo') { cfg = JSON.parse(original); areaKey = null; derivedCards = null; render(); preview(); }
     if (d.dataset.a === 'reload') { await load(); }
     if (d.dataset.a === 'download') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' })); a.download = 'config.json'; a.click(); }
   });
@@ -480,12 +595,12 @@ function openSheet() {
   const s = $('sheet');
   cfg.usage = cfg.usage || {};
   s.innerHTML = `<h3>${T.global}</h3><div class="rows">
-    <div class="f"><label>${T.language}</label><select id="gLang"><option value="zh-CN">中文</option><option value="en">English</option></select></div>
+    <div class="f"><label>${T.language}</label><select id="gLang"><option value="auto">${T.followSystem}</option><option value="zh-CN">中文</option><option value="en">English</option></select></div>
     <div class="f"><label>${T.nextKey}</label><input type="text" id="gNext" value="${esc(cfg.next_page_hotkey || '')}"></div>
     <div class="f"><label>${T.usage}</label><span class="sw${cfg.usage.enabled ? ' on' : ''}" id="gUsage"></span></div>
     <div class="f"><label>${T.record}</label><input type="text" id="gRec" value="${esc((cfg.record || []).join(', '))}" list="sources"></div>
   </div><p style="margin-top:20px"><button class="apply" id="gDone">${T.close}</button></p>`;
-  $('gLang').value = cfg.language || 'en';
+  $('gLang').value = cfg.language || 'auto';
   $('gLang').onchange = e => { cfg.language = e.target.value; changed(); };
   $('gNext').oninput = e => { cfg.next_page_hotkey = e.target.value; changed(); };
   $('gUsage').onclick = e => { cfg.usage.enabled = !cfg.usage.enabled; e.target.classList.toggle('on', cfg.usage.enabled); changed(); };
@@ -494,6 +609,400 @@ function openSheet() {
   s.style.display = 'block';
 }
 
+// ---------------------------------------------------------------- QR code
+// A QR code of a short text (byte mode, error correction M, versions 1-10, mask 0), as an SVG. After the
+// QR specification (ISO/IEC 18004) as laid out in Project Nayuki's QR Code generator.
+function qrSvg(text) {
+  const ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26], BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+  const data = [...new TextEncoder().encode(text)];
+  const raw = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; };
+  const dataCw = v => Math.floor(raw(v) / 8) - ECC[v] * BLOCKS[v];
+  let ver = 1;
+  for (; ver <= 10; ver++) if (4 + (ver <= 9 ? 8 : 16) + 8 * data.length <= dataCw(ver) * 8) break;
+  if (ver > 10) throw new Error('text too long for a QR code');
+  // bits: mode 0100, count, bytes, terminator, padding
+  const bits = [], put = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push((v >>> i) & 1); };
+  put(4, 4); put(data.length, ver <= 9 ? 8 : 16); data.forEach(b => put(b, 8));
+  const cap = dataCw(ver) * 8;
+  put(0, Math.min(4, cap - bits.length)); put(0, (8 - bits.length % 8) % 8);
+  for (let p = 0xEC; bits.length < cap; p ^= 0xEC ^ 0x11) put(p, 8);
+  const cw = []; for (let i = 0; i < bits.length; i += 8) cw.push(bits.slice(i, i + 8).reduce((a, b) => a << 1 | b, 0));
+  // Reed-Solomon over GF(256), 0x11D
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z; };
+  const deg = ECC[ver], div = new Array(deg).fill(0); div[deg - 1] = 1;
+  for (let i = 0, root = 1; i < deg; i++) { for (let j = 0; j < deg; j++) { div[j] = mul(div[j], root); if (j + 1 < deg) div[j] ^= div[j + 1]; } root = mul(root, 2); }
+  const rem = d => { const r = new Array(deg).fill(0); for (const b of d) { const f = b ^ r.shift(); r.push(0); div.forEach((c, i) => r[i] ^= mul(c, f)); } return r; };
+  const nb = BLOCKS[ver], rawCw = Math.floor(raw(ver) / 8), nShort = nb - rawCw % nb, shortLen = Math.floor(rawCw / nb);
+  const blocks = [];
+  for (let i = 0, k = 0; i < nb; i++) {
+    const d = cw.slice(k, k + shortLen - deg + (i < nShort ? 0 : 1)); k += d.length;
+    const e = rem(d); if (i < nShort) d.push(0); blocks.push(d.concat(e));
+  }
+  const all = [];
+  for (let i = 0; i < blocks[0].length; i++) blocks.forEach((b, j) => { if (i !== shortLen - deg || j >= nShort) all.push(b[i]); });
+  // the matrix
+  const size = ver * 4 + 17, m = [], fn = [];
+  for (let y = 0; y < size; y++) { m.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
+  const set = (x, y, d) => { m[y][x] = d; fn[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]])
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+      if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+    }
+  if (ver > 1) {
+    const n = Math.floor(ver / 7) + 2, step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2, pos = [6];
+    for (let p = size - 7; pos.length < n; p -= step) pos.splice(1, 0, p);
+    pos.forEach((x, i) => pos.forEach((y, j) => {
+      if ((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0)) return;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(x + dx, y + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }));
+  }
+  const fmt = (() => { const d = (0 << 3) | 0; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537); return ((d << 10) | r) ^ 0x5412; })();
+  const bit = (v, i) => ((v >>> i) & 1) !== 0;
+  for (let i = 0; i <= 5; i++) set(8, i, bit(fmt, i));
+  set(8, 7, bit(fmt, 6)); set(8, 8, bit(fmt, 7)); set(7, 8, bit(fmt, 8));
+  for (let i = 9; i < 15; i++) set(14 - i, 8, bit(fmt, i));
+  for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(fmt, i));
+  for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(fmt, i));
+  set(8, size - 8, true);
+  if (ver >= 7) {
+    let r = ver; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25);
+    const v = (ver << 12) | r;
+    for (let i = 0; i < 18; i++) { const b = bit(v, i), a = size - 11 + i % 3, c = Math.floor(i / 3); set(a, c, b); set(c, a, b); }
+  }
+  // data in the zigzag, then mask 0 ((x + y) % 2 == 0)
+  let i = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let v = 0; v < size; v++) for (let j = 0; j < 2; j++) {
+      const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - v : v;
+      if (!fn[y][x] && i < all.length * 8) { m[y][x] = bit(all[i >>> 3], 7 - (i & 7)); i++; }
+    }
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && (x + y) % 2 === 0) m[y][x] = !m[y][x];
+  let path = '';
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (m[y][x]) path += `M${x + 4} ${y + 4}h1v1h-1z`;
+  const s = size + 8;
+  return `<svg viewBox="0 0 ${s} ${s}" shape-rendering="crispEdges"><rect width="${s}" height="${s}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+}
+
+// ---------------------------------------------------------------- phone tab
+async function loadRemote() {
+  try { remote = await (await api('/api/remote')).json(); } catch { remote = null; }
+  if (phoneMode) renderPhone();
+}
+// The address a phone on the LAN reaches best: a private range first (192.168, 10, 172.16-31), then the rest.
+function rankAddr(a) { return /^192\.168\./.test(a) ? 0 : /^10\./.test(a) ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(a) ? 2 : 3; }
+function renderPhone() {
+  const host = $('phone'), r = remote;
+  const on = !!(r && r.enabled);
+  let h = `<div class="phone"><div class="top"><div class="t"><b>${T.phoneTitle}</b><p>${T.phoneSub}</p></div><span class="sw${on ? ' on' : ''}" id="phOn"></span></div>`;
+  if (r && !r.elevated) h += `<div class="warn">${T.phoneNotElevated}</div>`;
+  if (!on) h += `<div class="muted">${T.phoneOffNote}</div>`;
+  else {
+    const addrs = (r.addresses || []).slice().sort((a, b) => rankAddr(a) - rankAddr(b));
+    if (!qrAddr || !addrs.includes(qrAddr)) qrAddr = addrs[0];
+    const link = a => `http://${a}:${r.port}/m#k=${r.key}`;
+    h += `<div class="body"><div class="qr">${qrAddr ? qrSvg(link(qrAddr)) : ''}</div><div><ol>${T.phoneSteps.map(s => `<li>${s}</li>`).join('')}</ol>`;
+    h += `<div class="links"><h4>${T.phoneLinks}</h4>${addrs.map(a => `<div class="link${a === qrAddr ? ' sel' : ''}" data-a="${esc(a)}"><code>http://${esc(a)}:${r.port}/m</code><button data-copy="${esc(a)}">${T.copy}</button></div>`).join('')}</div>`;
+    for (const n of r.networks || []) if (n.category === 'Public') h += `<div class="warn">${T.phonePublic(esc(n.name))}</div>`;
+    h += `<div class="muted">${T.phoneKeyNote}</div></div></div>`;
+  }
+  host.innerHTML = h + '</div>';
+  $('phOn').onclick = async () => {
+    try { remote = await (await api('/api/remote', JSON.stringify({ enabled: !on }))).json(); }
+    catch (e) { toast(T.phoneFail + e.message, true); }
+    render();
+  };
+  host.querySelectorAll('.link').forEach(el => el.onclick = ev => {
+    const a = el.dataset.a;
+    if (ev.target.dataset.copy) { navigator.clipboard?.writeText(`http://${a}:${r.port}/m#k=${r.key}`); toast(T.copied); return; }
+    qrAddr = a; renderPhone();
+  });
+}
+window.addEventListener('hashchange', () => {
+  deskMode = location.hash === '#desktop'; phoneMode = location.hash === '#phone';
+  render(); if (phoneMode) loadRemote();
+});
+
+// ---------------------------------------------------------------- desktop tab
+const ANCHORS = ['top_left', 'top', 'top_right', 'left', 'center', 'right', 'bottom_left', 'bottom', 'bottom_right'];
+const CORNERS4 = ['top_left', 'top_right', 'bottom_left', 'bottom_right'];
+const CW = 380, CH = 120;
+let derivedCards = null, deskDragging = false;
+function desk() { return cfg.desktop || { enabled: false, screen: 'primary', arrange: 'corners' }; }
+// The cards as configured, or as the older "areas" / "page" form gives them. The derived list is kept, so an
+// edit made on it survives deskEdit(), which turns it into the stored list.
+function deskCards() {
+  const d = desk();
+  if (Array.isArray(d.cards)) return d.cards;
+  if (!derivedCards) {
+    let areas = d.areas;
+    if (!areas) { const p = pages().find(q => q.layout === 'corners' && (!d.page || q.id === d.page)); areas = (p && p.areas) || {}; }
+    derivedCards = CORNERS4.filter(k => areas[k]).map(k => Object.assign(JSON.parse(JSON.stringify(areas[k])), { corner: k, at: k }));
+  }
+  return derivedCards;
+}
+// Before a change: cfg.desktop exists and holds its cards as a list (the form this tab writes).
+function deskEdit() {
+  if (!cfg.desktop) cfg.desktop = { enabled: false, screen: 'primary', arrange: 'corners', cards: [] };
+  const d = cfg.desktop;
+  if (!Array.isArray(d.cards)) { d.cards = deskCards(); delete d.areas; delete d.page; derivedCards = null; }
+  if (!d.arrange) d.arrange = 'corners';
+  return d;
+}
+const shownCard = c => c.type !== 'empty';
+function placeBlock(at, W, H, w, h, m) {
+  const x = at.endsWith('left') || at === 'left' ? m : at.endsWith('right') || at === 'right' ? W - m - w : (W - w) / 2;
+  const y = at.startsWith('top') ? m : at.startsWith('bottom') ? H - m - h : (H - h) / 2;
+  return [x, y];
+}
+// The renderer's DesktopDef.Positions, step for step: each card's top-left corner in pixels of the working
+// area (W x H) at scale s, or null for an empty card. Change both together.
+function arrangeCards(d, cards, W, H, s) {
+  const cw = CW * s, ch = CH * s, m = (d.margin ?? 12) * s, g = (d.gap ?? 8) * s;
+  const n = cards.filter(shownCard).length, arr = d.arrange || 'corners';
+  if (arr === 'group') {
+    const at = ANCHORS.includes(d.group?.at) ? d.group.at : 'bottom_right', vert = d.group?.direction !== 'horizontal';
+    const bw = vert ? cw : n * cw + Math.max(0, n - 1) * g, bh = vert ? n * ch + Math.max(0, n - 1) * g : ch;
+    const [bx, by] = placeBlock(at, W, H, bw, bh, m);
+    let i = 0;
+    return cards.map(c => { if (!shownCard(c)) return null; const p = vert ? [bx, by + i * (ch + g)] : [bx + i * (cw + g), by]; i++; return p; });
+  }
+  if (arr === 'free') return cards.map(c => {
+    if (!shownCard(c)) return null;
+    const at = ANCHORS.includes(c.at) ? c.at : 'bottom_right';
+    let [x, y] = placeBlock(at, W, H, cw, ch, 0);
+    x += (at.endsWith('right') || at === 'right' ? -1 : 1) * (c.x ?? 12) * s;
+    y += (at.startsWith('bottom') ? -1 : 1) * (c.y ?? 12) * s;
+    return [Math.max(0, Math.min(W - cw, x)), Math.max(0, Math.min(H - ch, y))];
+  });
+  const order = ['bottom_right', 'bottom_left', 'top_right', 'top_left'];
+  const used = new Set(cards.filter(shownCard).map(c => c.corner).filter(k => CORNERS4.includes(k)));
+  let next = 0;
+  const ks = cards.map(c => {
+    if (!shownCard(c)) return null;
+    let k = CORNERS4.includes(c.corner) ? c.corner : null;
+    if (!k) { k = order.find(f => !used.has(f)) ?? order[next++ % 4]; used.add(k); }
+    return k;
+  });
+  const count = {};
+  return ks.map(k => {
+    if (!k) return null;
+    const i = count[k] || 0; count[k] = i + 1;
+    const [x, y] = placeBlock(k, W, H, cw, ch, m);
+    return [x, y + (k.startsWith('bottom') ? -1 : 1) * i * (ch + g)];
+  });
+}
+// The anchor of a point (x, y) in a W x H area: by thirds, or by halves when only the four corners count.
+function anchorAt(x, y, W, H, cornersOnly) {
+  if (cornersOnly) return (y < H / 2 ? 'top' : 'bottom') + '_' + (x < W / 2 ? 'left' : 'right');
+  const col = x < W / 3 ? 'left' : x > 2 * W / 3 ? 'right' : '', row = y < H / 3 ? 'top' : y > 2 * H / 3 ? 'bottom' : '';
+  return row && col ? row + '_' + col : row || col || 'center';
+}
+function deskScreen() {
+  const sv = String(desk().screen ?? 'primary');
+  const s = sv === 'primary' || sv === '' ? screens.find(x => x.primary)
+    : /^\d+$/.test(sv) ? screens[+sv - 1] : screens.find(x => x.name.toLowerCase() === sv.toLowerCase());
+  return s || screens.find(x => x.primary) || { number: 1, name: '', primary: true, bounds: [0, 0, 1920, 1080], work: [0, 0, 1920, 1032], scale: 1 };
+}
+const deskScale = scr => desk().scale > 0 ? desk().scale : (scr.scale || 1);
+
+// A card's face, 380 x 120 units, as the renderer draws it (DrawCorner with a backdrop).
+function quotaColor(f) {
+  const st = [[255, 77, 77], [255, 197, 61], [74, 222, 128]], t = Math.max(0, Math.min(1, f));
+  const [a, b, u] = t < .5 ? [st[0], st[1], t / .5] : [st[1], st[2], (t - .5) / .5];
+  return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * u)).join(',')})`;
+}
+function ringFace(it) {
+  const v = liveValue(it.value), min = it.min ?? 0, max = it.max ?? 100;
+  const f = v === undefined || max <= min ? 0 : Math.max(0, Math.min(1, (v - min) / (max - min)));
+  const r = 29.5, c = 2 * Math.PI * r, arc = c * 300 / 360;
+  const col = it.style === 'quota' ? quotaColor(f) : 'url(#deskGrad)';
+  let label = it.label || '';
+  if (it.sub) { const sv = liveValue(it.sub); if (sv !== undefined) label += ' ' + Math.round(sv) + (it.sub_unit ?? '°'); }
+  const num = v === undefined ? '–' : (+v).toFixed(it.decimals || 0);
+  return `<div><svg width="64" height="64"><circle cx="32" cy="32" r="${r}" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="5" stroke-linecap="round" stroke-dasharray="${arc} ${c}" transform="rotate(120 32 32)"/>`
+    + (f > 0 ? `<circle cx="32" cy="32" r="${r}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${arc * f} ${c}" transform="rotate(120 32 32)"/>` : '')
+    + `<text x="32" y="38" text-anchor="middle" fill="#fff" font-size="17" font-weight="600">${esc(num)}<tspan font-size="11" font-weight="400">${v === undefined ? '' : esc(it.unit || '')}</tspan></text></svg>`
+    + `<span>${esc(label)}</span></div>`;
+}
+function faceHtml(c, right) {
+  const bare = desk().backdrop === false ? ' bare' : '';
+  if (c.type === 'clock') {
+    const d = new Date(), two = n => String(n).padStart(2, '0');
+    // as the renderer writes it (Lang.Weekday / Lang.Date)
+    const date = T === ZH ? '周' + '日一二三四五六'[d.getDay()] + ' · ' + d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日'
+      : d.toLocaleDateString('en-GB', { weekday: 'long' }) + ' · ' + d.getDate() + ' ' + d.toLocaleDateString('en-GB', { month: 'short' }) + ' ' + d.getFullYear();
+    return `<div class="face${bare}"><div class="tm" style="${right ? 'right:24px' : 'left:24px'}">${two(d.getHours())}:${two(d.getMinutes())}</div>`
+      + `<div class="dt" style="${right ? 'right:26px' : 'left:28px'}">${date}</div></div>`;
+  }
+  return `<div class="face${bare}"><div class="ft">${esc(c.title || '')}</div><div class="rg">${(c.items || []).slice(0, 4).map(ringFace).join('')}</div></div>`;
+}
+
+function renderDesk() {
+  const d = desk(), arr = d.arrange || 'corners', cur = String(d.screen ?? 'primary');
+  const opts = [`<option value="primary"${cur === 'primary' ? ' selected' : ''}>${T.primary}</option>`]
+    .concat(screens.map(s => `<option value="${s.number}"${cur === String(s.number) ? ' selected' : ''}>${s.number} · ${s.bounds[2]}×${s.bounds[3]}${s.primary ? ' · ' + T.primary : ''}</option>`));
+  $('deskbar').innerHTML = `
+    <span class="pill">${T.enabled} <span class="sw${d.enabled ? ' on' : ''}" id="dkOn"></span></span>
+    <span class="pill">${T.deskScreen} <select id="dkScreen">${opts.join('')}</select></span>
+    <span class="pill">${T.hotkey} <input id="dkKey" value="${esc(d.hotkey || '')}" placeholder="Ctrl+Alt+9"></span>
+    <div class="seg" id="dkArr">${['corners', 'group', 'free'].map(a => `<button data-a="${a}" class="${arr === a ? 'sel' : ''}">${T.arrange[a]}</button>`).join('')}</div>
+    ${arr === 'group' ? `<div class="seg" id="dkDir">${['vertical', 'horizontal'].map(v => `<button data-v="${v}" class="${(d.group?.direction || 'vertical') === v ? 'sel' : ''}">${T[v]}</button>`).join('')}</div>` : ''}
+    <span class="pill">${T.deskFull} <span class="sw${d.hide_when_fullscreen === false ? '' : ' on'}" id="dkFull"></span></span>
+    <span class="pill">${T.deskBackdrop} <span class="sw${d.backdrop === false ? '' : ' on'}" id="dkBd"></span></span>`;
+  $('dkOn').onclick = () => { const e = deskEdit(); e.enabled = !e.enabled; changed(); render(); };
+  $('dkScreen').onchange = ev => { const e = deskEdit(); e.screen = ev.target.value === 'primary' ? 'primary' : +ev.target.value; changed(); renderDesk(); };
+  $('dkKey').oninput = ev => { deskEdit().hotkey = ev.target.value; changed(); renderTabsOnly(); };
+  $('dkArr').querySelectorAll('button').forEach(b => b.onclick = () => {
+    const e = deskEdit(), prev = e.arrange || 'corners';
+    if (prev === b.dataset.a) return;
+    if (b.dataset.a === 'free') freezeFree(e);
+    e.arrange = b.dataset.a;
+    if (e.arrange === 'group' && !e.group) e.group = { at: 'bottom_right', direction: 'vertical' };
+    changed(); renderDesk();
+  });
+  $('dkDir')?.querySelectorAll('button').forEach(b => b.onclick = () => { const e = deskEdit(); e.group = Object.assign(e.group || { at: 'bottom_right' }, { direction: b.dataset.v }); changed(); renderDesk(); });
+  $('dkFull').onclick = () => { const e = deskEdit(); e.hide_when_fullscreen = e.hide_when_fullscreen === false; changed(); renderDesk(); };
+  $('dkBd').onclick = () => { const e = deskEdit(); e.backdrop = e.backdrop === false; changed(); renderDesk(); };
+  $('deskhint').textContent = (d.enabled ? '' : T.deskOff + ' ') + T.deskHint[arr] + (screens.length ? '' : ' ' + T.noScreens);
+  drawScreen();
+  renderDeskLower();
+}
+// Switching to free placement (called before d.arrange changes): give every card the position it has now,
+// so nothing jumps.
+function freezeFree(d) {
+  const scr = deskScreen(), s = deskScale(scr), [, , W, H] = scr.work;
+  const pos = arrangeCards(d, d.cards, W, H, s);
+  d.cards.forEach((c, i) => { if (pos[i]) setFree(c, pos[i][0], pos[i][1], W, H, s); });
+}
+// Store a card's free position from its top-left corner (px of the working area).
+function setFree(c, x, y, W, H, s) {
+  const cw = CW * s, ch = CH * s, at = anchorAt(x + cw / 2, y + ch / 2, W, H, false);
+  const [ax, ay] = placeBlock(at, W, H, cw, ch, 0);
+  const snap = v => { v = Math.round(v); return Math.abs(v - 12) <= 10 ? 12 : v; };
+  c.at = at;
+  c.x = snap((at.endsWith('right') || at === 'right' ? ax - x : x - ax) / s);
+  c.y = snap((at.startsWith('bottom') ? ay - y : y - ay) / s);
+}
+
+function drawScreen() {
+  const host = $('screen'), d = desk(), cards = deskCards(), scr = deskScreen(), s = deskScale(scr), arr = d.arrange || 'corners';
+  const [bx, by, bw, bh] = scr.bounds, [wx, wy, ww, wh] = scr.work;
+  host.style.aspectRatio = `${bw} / ${bh}`;
+  host.style.maxWidth = `calc(58vh * ${bw / bh})`;   // keep the card list below in view
+  host.style.margin = '0 auto';
+  const k = (host.clientWidth || 1200) / bw, ox = (wx - bx) * k, oy = (wy - by) * k;
+  let html = `<svg width="0" height="0" style="position:absolute"><defs><linearGradient id="deskGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#3D7BFF"/><stop offset=".55" stop-color="#FF9F43"/><stop offset="1" stop-color="#FF4FA3"/></linearGradient></defs></svg>`;
+  // the parts of the screen outside the working area (the taskbar)
+  if (wy > by) html += `<div class="bar" style="left:0;top:0;width:100%;height:${oy}px"></div>`;
+  if (wy + wh < by + bh) html += `<div class="bar" style="left:0;top:${oy + wh * k}px;width:100%;bottom:0"></div>`;
+  if (wx > bx) html += `<div class="bar" style="left:0;top:0;width:${ox}px;height:100%"></div>`;
+  if (wx + ww < bx + bw) html += `<div class="bar" style="left:${ox + ww * k}px;top:0;right:0;height:100%"></div>`;
+  for (const a of arr === 'corners' ? CORNERS4 : ANCHORS) {
+    const m = 12 * s, x = a.endsWith('left') || a === 'left' ? m : a.endsWith('right') || a === 'right' ? ww - m : ww / 2, y = a.startsWith('top') ? m : a.startsWith('bottom') ? wh - m : wh / 2;
+    html += `<div class="anchor" data-at="${a}" style="left:${ox + x * k}px;top:${oy + y * k}px"></div>`;
+  }
+  const pos = arrangeCards(d, cards, ww, wh, s);
+  cards.forEach((c, i) => {
+    if (!pos[i]) return;
+    const right = pos[i][0] + CW * s / 2 > ww / 2;
+    html += `<div class="dcard${i === deskSel ? ' sel' : ''}" data-i="${i}" style="left:${ox + pos[i][0] * k}px;top:${oy + pos[i][1] * k}px;transform:scale(${s * k})">${faceHtml(c, right)}</div>`;
+  });
+  host.innerHTML = html;
+  host.querySelectorAll('.dcard').forEach(el => el.onpointerdown = ev => startDrag(ev, el, { k, ox, oy, ww, wh, s }));
+}
+
+function startDrag(ev, el, g) {
+  ev.preventDefault();
+  const host = $('screen'), i = +el.dataset.i, d = desk(), arr = d.arrange || 'corners';
+  deskSel = i;
+  host.querySelectorAll('.dcard').forEach(x => x.classList.toggle('sel', x === el));
+  const moving = arr === 'group' ? [...host.querySelectorAll('.dcard')] : [el];
+  const start = moving.map(x => [parseFloat(x.style.left), parseFloat(x.style.top)]);
+  const x0 = ev.clientX, y0 = ev.clientY;
+  let moved = false;
+  el.setPointerCapture(ev.pointerId);
+  deskDragging = true;
+  // the block being placed: this card, or the whole group
+  const box = () => {
+    const ls = moving.map(x => parseFloat(x.style.left)), ts = moving.map(x => parseFloat(x.style.top));
+    const l = Math.min(...ls), t = Math.min(...ts), r = Math.max(...ls) + CW * g.s * g.k, b = Math.max(...ts) + CH * g.s * g.k;
+    return { cx: ((l + r) / 2 - g.ox) / g.k, cy: ((t + b) / 2 - g.oy) / g.k, left: (parseFloat(el.style.left) - g.ox) / g.k, top: (parseFloat(el.style.top) - g.oy) / g.k };
+  };
+  el.onpointermove = e => {
+    const dx = e.clientX - x0, dy = e.clientY - y0;
+    if (!moved && Math.hypot(dx, dy) < 3) return;
+    if (!moved) { moved = true; host.classList.add('dragging'); moving.forEach(x => x.classList.add('drag')); }
+    moving.forEach((x, j) => { x.style.left = start[j][0] + dx + 'px'; x.style.top = start[j][1] + dy + 'px'; });
+    const bx = box(), hot = arr === 'free' ? null : anchorAt(bx.cx, bx.cy, g.ww, g.wh, arr === 'corners');
+    host.querySelectorAll('.anchor').forEach(a => a.classList.toggle('hot', a.dataset.at === hot));
+  };
+  el.onpointerup = el.onpointercancel = () => {
+    el.onpointermove = el.onpointerup = el.onpointercancel = null;
+    deskDragging = false;
+    host.classList.remove('dragging');
+    if (!moved) { renderDeskLower(); return; }
+    const e = deskEdit(), c = e.cards[i], bx = box();
+    if (arr === 'corners') { c.corner = c.at = anchorAt(bx.cx, bx.cy, g.ww, g.wh, true); }
+    else if (arr === 'group') e.group = Object.assign(e.group || { direction: 'vertical' }, { at: anchorAt(bx.cx, bx.cy, g.ww, g.wh, false) });
+    else setFree(c, Math.max(0, Math.min(g.ww - CW * g.s, bx.left)), Math.max(0, Math.min(g.wh - CH * g.s, bx.top)), g.ww, g.wh, g.s);
+    changed(); renderDesk();
+  };
+}
+
+function renderDeskLower() {
+  const cards = deskCards(), arr = desk().arrange || 'corners';
+  if (deskSel >= cards.length) deskSel = Math.max(0, cards.length - 1);
+  $('deskCardsTitle').textContent = T.deskCards;
+  const kindOf = c => c.type === 'clock' ? 'clock' : c.type === 'empty' ? 'empty' : (c.items || []).some(i => i.style === 'quota') ? 'quota' : 'device';
+  const where = c => arr === 'corners' ? (T.anchors[c.corner] || '') : arr === 'free' ? (T.anchors[c.at] || '') : '';
+  const list = $('deskCards');
+  list.innerHTML = `<div class="cards">${cards.map((c, i) => `<div class="crow${i === deskSel ? ' sel' : ''}" data-i="${i}"><span class="t">${esc(c.title || T.types[kindOf(c)] || T.card(i))}</span>`
+    + `<span class="k">${esc(T.types[kindOf(c)])}${where(c) ? ' · ' + esc(where(c)) : ''}</span>`
+    + `<button data-a="up" title="${T.up}">↑</button><button data-a="down" title="${T.down}">↓</button><button data-a="rm" title="${T.remove}">✕</button></div>`).join('')}</div>`
+    + `<button class="add" id="dkAdd">${T.addCard}</button>`;
+  list.querySelectorAll('.crow').forEach(r => r.onclick = ev => {
+    const i = +r.dataset.i, a = ev.target.dataset?.a;
+    if (a) {
+      const e = deskEdit(), cs = e.cards;
+      if (a === 'up' && i > 0) { [cs[i - 1], cs[i]] = [cs[i], cs[i - 1]]; deskSel = i - 1; }
+      if (a === 'down' && i < cs.length - 1) { [cs[i + 1], cs[i]] = [cs[i], cs[i + 1]]; deskSel = i + 1; }
+      if (a === 'rm') cs.splice(i, 1);
+      changed(); renderDesk(); return;
+    }
+    deskSel = i; renderDesk();
+  });
+  $('dkAdd').onclick = () => {
+    const e = deskEdit(), hasQuota = e.cards.some(c => kindOf(c) === 'quota');
+    const c = { type: 'rings' };
+    setKind({ kind: 'corner', obj: c }, hasQuota ? 'device' : 'quota');
+    if (e.arrange === 'free') Object.assign(c, { at: 'center', x: 0, y: 0 });
+    e.cards.push(c); deskSel = e.cards.length - 1; changed(); renderDesk();
+  };
+  const c = cards[deskSel];
+  $('deskKindTitle').innerHTML = c ? T.chooseFor(esc(c.title || T.card(deskSel))) : '&nbsp;';
+  $('deskDataTitle').innerHTML = `${T.data} <em>· ${T.dataNote}</em>`;
+  const ed = $('deskEditor'); ed.innerHTML = '';
+  if (!c) { $('deskKinds').innerHTML = ''; return; }
+  const kinds = [['quota', thumbRings(true)], ['device', thumbRings(false)], ['clock', thumbClock()]];
+  $('deskKinds').innerHTML = `<div class="gallery">${kinds.map(([k, t]) => `<button class="w${k === kindOf(c) ? ' sel' : ''}" data-k="${k}"><div class="thumb">${t}</div><div class="name">${T.types[k]}</div></button>`).join('')}</div>`;
+  $('deskKinds').querySelectorAll('.w').forEach(b => b.onclick = () => {
+    const e = deskEdit(), card = e.cards[deskSel], keep = {};
+    for (const k of ['corner', 'at', 'x', 'y']) if (k in card) keep[k] = card[k];
+    setKind({ kind: 'corner', obj: card }, b.dataset.k);
+    Object.assign(card, keep);
+    changed(); renderDesk();
+  });
+  if (c.type === 'clock') return;
+  const box = document.createElement('div'); box.className = 'rows';
+  editObject(box, c, ['type', 'corner', 'at', 'x', 'y']);
+  ed.appendChild(box);
+}
+window.addEventListener('resize', () => { if (deskMode) drawScreen(); });
+
 // ---------------------------------------------------------------- start
 async function load() {
   try {
@@ -501,9 +1010,12 @@ async function load() {
     cfg = JSON.parse(text);
     original = JSON.stringify(cfg);
   } catch (e) { $('main').innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
-  T = cfg.language === 'en' ? EN : ZH;
+  T = resolveLang(cfg.language) === 'en' ? EN : ZH;
   document.documentElement.lang = T === ZH ? 'zh-CN' : 'en';
   try { for (const s of await (await api('/api/sensors')).json()) sensors[s.id] = `${s.hardware} · ${s.name}`; } catch { }
+  try { screens = await (await api('/api/screens')).json(); } catch { screens = []; }
+  try { remote = await (await api('/api/remote')).json(); } catch { remote = null; }
+  derivedCards = null;
   await pollState();
   fillSources();
   if (pageIx >= pages().length) pageIx = 0;
