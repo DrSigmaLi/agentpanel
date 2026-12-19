@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **README overview picture** (`docs/overview.png`): the bar screen's pages, the phone page and desktop mode in one
+  picture, drawn by the panel from demo data.
+- **`-Png` for pictures.** A state file's `series` stands in for `/api/series`, so a page's charts draw without the
+  service; `-Transparent` draws a corners page over nothing, for compositing.
+
 ## 0.2.1 — 2026-12-19
 
 - **Agents page.** Quota bars count down: their length is the share left, green to red, with the mark at the time left.

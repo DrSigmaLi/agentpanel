@@ -11,7 +11,11 @@ Agent Panel 是给 Windows 上 1920×480 条形副屏用的状态面板。面板
 
 画面用 [SkiaSharp](https://github.com/mono/SkiaSharp) 原生绘制。托盘图标会显示面板是否正常运行。
 
-![Agent Panel](docs/screenshot.png)
+![Agent Panel：小屏上用快捷键切换的三个页面、手机上的同一组页面、浮在任意桌面上的可点穿卡片](docs/overview.png)
+
+*图由面板自己用演示数据绘制，名称和数字都是虚构的。壁纸是 Steam 创意工坊的 Wallpaper Engine 场景
+[cyberpunk edgerunners](https://steamcommunity.com/sharedfiles/filedetails/?id=2885492021)；《赛博朋克：边缘行者》及其角色归
+CD PROJEKT RED 和 Trigger 所有，不在本项目的许可证范围内。*
 
 - **占用低。** 整个面板连同传感器读取，大约占一个 CPU 核心的 10–13%，内存不到 250 MB。风扇每秒重画 30 次，其余内容每秒重画 10 次。硬盘的 SMART 数据每 30 秒读一次，读写活动则来自 Windows 的性能计数器。
 - **不用编译环境。** 三个 C# 文件在第一次启动时由 PowerShell 的 `Add-Type` 编译并缓存，所以不需要 .NET SDK。
@@ -102,6 +106,8 @@ Windows 11 会把新的托盘图标先放进隐藏区（任务栏右下角的 `^
 ## 配置
 
 所有配置项、列的类型和每个字段，见英文 README 的 [Configuration](README.md#configuration) 一节。这里只列要点：
+
+![config.example.json 的列式页面](docs/screenshot.png)
 
 - **数字从哪里来。** 每个数字都要写明来源。`"lhm:<id>"` 是 LibreHardwareMonitor 的一个传感器；`"ext:<n>"` 是一个外部值，从注册表读取。
 - **三种列。**
