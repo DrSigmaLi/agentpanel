@@ -6,9 +6,12 @@ your disks, and any numbers your own scripts publish, such as the usage quotas o
 or another machine's load. It is drawn natively with [SkiaSharp](https://github.com/mono/SkiaSharp),
 and its tray icon shows whether everything is running.
 
-![Agent Panel on a 1920×480 screen](docs/screenshot.png)
+![Agent Panel: three pages on a 1920×480 bar screen switched by hotkeys, the same pages on a phone, and cards floating over any desktop as a click-through layer](docs/overview.png)
 
-*The screenshot is drawn from `examples/demo_state.json` with `config.example.json`.*
+*Drawn by the panel itself from demo data: the names and numbers are invented. The wallpaper is the Wallpaper Engine
+scene [cyberpunk edgerunners](https://steamcommunity.com/sharedfiles/filedetails/?id=2885492021) from the Steam
+Workshop; Cyberpunk: Edgerunners and its characters belong to CD PROJEKT RED and Studio Trigger. Agent Panel's
+licence does not cover it.*
 
 - **Light.** Measured on one machine (2026-12-18, 30 s per page, the machine otherwise half busy): the
   whole panel, sensors and token-usage scanning included, costs about 17 % of one CPU core on the
@@ -266,6 +269,10 @@ Every number on the panel names its source:
 - `"ext:<n>"` is an external value, read from the registry every second.
 
 ### Columns
+
+![The columns page of config.example.json](docs/screenshot.png)
+
+*`config.example.json` drawn from `examples/demo_state.json`: `agentpanel_display.ps1 -Config config.example.json -State examples\demo_state.json -Png out.png`.*
 
 There are three column types, each with a fixed width. Columns without an `x` are spread evenly across
 the screen. Give `x` (in pixels) to place a column yourself.
