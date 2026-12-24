@@ -77,6 +77,8 @@ namespace AgentPanel
         // "usage": numbers as "claude.today" (source "usage:claude.today"), and each provider's rate24h
         public Dictionary<string, double> Usage = new Dictionary<string, double>();
         public Dictionary<string, double[]> UsageRate = new Dictionary<string, double[]>();
+        // "devices" and "quota", under their source names: "device:<id>/<reading>", "quota:<key>/<name>"
+        public Dictionary<string, double> Shared = new Dictionary<string, double>();
 
         public static State Parse(JsonElement r)
         {
@@ -101,6 +103,18 @@ namespace AgentPanel
                             s.UsageRate[prov.Name] = f.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number ? x.GetDouble() : 0).ToArray();
                     }
                 }
+            if (r.TryGetProperty("devices", out var dv) && dv.ValueKind == JsonValueKind.Object)
+                foreach (var dev in dv.EnumerateObject())
+                {
+                    if (dev.Value.ValueKind != JsonValueKind.Object) continue;
+                    foreach (var f in dev.Value.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) s.Shared["device:" + dev.Name + "/" + f.Name] = f.Value.GetDouble();
+                    if (dev.Value.TryGetProperty("v", out var vals) && vals.ValueKind == JsonValueKind.Object)
+                        foreach (var f in vals.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) s.Shared["device:" + dev.Name + "/" + f.Name] = f.Value.GetDouble();
+                }
+            if (r.TryGetProperty("quota", out var qt) && qt.ValueKind == JsonValueKind.Object)
+                foreach (var k in qt.EnumerateObject())
+                    if (k.Value.ValueKind == JsonValueKind.Object)
+                        foreach (var f in k.Value.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) s.Shared["quota:" + k.Name + "/" + f.Name] = f.Value.GetDouble();
             return s;
         }
 
@@ -111,7 +125,7 @@ namespace AgentPanel
             if (src.StartsWith("lhm:", StringComparison.Ordinal)) return Lhm.TryGetValue(src.Substring(4), out var a) ? a : (double?)null;
             if (src.StartsWith("ext:", StringComparison.Ordinal)) return Ext.TryGetValue(src.Substring(4), out var b) ? b : (double?)null;
             if (src.StartsWith("usage:", StringComparison.Ordinal)) return Usage.TryGetValue(src.Substring(6), out var c) ? c : (double?)null;
-            return null;
+            return Shared.TryGetValue(src, out var e) ? e : (double?)null;
         }
     }
 

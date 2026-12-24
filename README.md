@@ -19,7 +19,7 @@ licence does not cover it.*
   30 times a second, the rest of a full page 10 times a second, a corners page once a second; disk SMART
   data is read every 30 s, and disk activity comes from Windows' performance counters. The first
   token-usage scan of a large log history reads all of it once (67 GB in 145 s on that machine).
-- **No build step.** Three C# files are compiled by PowerShell's `Add-Type` on first start and cached, so no
+- **No build step.** Its C# files are compiled by PowerShell's `Add-Type` on first start and cached, so no
   .NET SDK is needed.
 - **Laid out in JSON.** Columns, gauges, bars and the sensors behind them are set in one configuration file.
 - **Looks after itself.** A tray controller keeps the renderer on the bar screen. The panel follows the
@@ -185,6 +185,38 @@ or show the page in a kiosk browser (for Android, e.g. FreeKiosk or Fully Kiosk 
 polls every 5 s; `?rotate=30` moves to the next page every 30 s; `?page=hardware` opens that page. The
 page needs iOS 10.3 / Android Chrome 57 or later for its full layout; older browsers get a simpler one.
 
+## Several devices
+
+Coding agents are often used on more than one machine under one account. With sharing on, every device runs the data
+service, one of them, the **hub**, merges what they send, and each panel shows the merged result: token usage
+summed over the devices, the newest quota record of each account whichever device made it, and the hardware
+readings of every device. Choose a machine that is always on as the hub. It needs no panel of its own:
+`install.ps1 -ServiceOnly` registers the data service alone.
+
+1. On the hub set `"share": { "role": "hub", "name": "Server" }` and run `install.ps1` (elevated). It adds the
+   firewall rule **Agent Panel sharing** for `share.port`: Private networks only, from the local subnet and from
+   Tailscale's addresses.
+2. On every other device set `"share": { "role": "member", "name": "Desk", "hub": "http://<hub>:8832" }` and
+   restart the data service. `hub` may be a list, tried in order.
+3. Run `./share.ps1 -NewCode` on the hub and `./share.ps1 -Join <code>` on the member. A code works once, for
+   ten minutes. `./share.ps1` alone shows who is connected; `-Remove <id>` on the hub ends a device's access.
+
+| Key | Default | |
+|---|---|---|
+| `share.role` | `"off"` | `"off"`, `"member"` or `"hub"` |
+| `share.device`, `share.name` | the computer's name | the id used in sources (lower-case letters, digits, `-`) and the name shown |
+| `share.hub` | none | on a member: the hub's address, or several |
+| `share.port`, `share.listen` | `8832`, `"+"` | on the hub: the port, and the address it listens on (`"+"`: all) |
+| `share.accounts` | `{}` | `{ "codex": "work" }` when this device uses another account than the main one; its values are then `codex.work` |
+
+Only numbers, names and times are sent: no credential, no text of a conversation, no path. A device can write only
+its own data. The traffic is plain HTTP, the key included; between networks, or on one you do not trust, use the
+hub's Tailscale address, which is encrypted. When the hub is away every device keeps showing its own data live and
+the others' last totals; readings of a device not heard from for a minute disappear.
+
+If the port is refused although nothing uses it, Windows has reserved it (Hyper-V and Docker do that, see
+`netsh interface ipv4 show excludedportrange tcp`): choose one outside those ranges and outside the dynamic range.
+
 ## The tray icon
 
 Windows 11 puts a new tray icon in the overflow area (the `^` button). To keep it on the taskbar, open
@@ -267,6 +299,12 @@ Every number on the panel names its source:
 
 - `"lhm:<id>"` is a LibreHardwareMonitor sensor, for example `"lhm:/amdcpu/0/temperature/2"` (see `/api/sensors`).
 - `"ext:<n>"` is an external value, read from the registry every second.
+- `"device:<id>/<reading>"` is a device's reading under a plain name: `cpu.load`, `cpu.temp`, `cpu.power`, `gpu.load`,
+  `gpu.temp`, `gpu.power`, `gpu.mem`, `gpu.mem_used`, `gpu.mem_total` (GB), `ram.load`, `ram.used` (GB), `net.down`, `net.up`
+  (Mbps), `net.down_pct`, `net.up_pct`, `disk.c.used`, `disk.c.read`, `disk.c.write` (%), `online` (1 or 0), `age` (s). Another
+  device's external values are `ext.<n>`. See [Several devices](#several-devices).
+- `"quota:codex/week.left"` is an account's quota: `week` or `five` (the 5-hour window), then `left`, `time` (time left in
+  the window, %), `reset` (Unix s) or `hours` (to the reset). Codex's comes from its own logs, with `usage.enabled`.
 
 ### Columns
 
@@ -375,7 +413,7 @@ for the graphs.
 ## How it works
 
 ```
-data service      agentpanel_service.ps1 + src/AgentPanelService.cs     elevated scheduled task
+data service      agentpanel_service.ps1 + src/AgentPanelService.cs, AgentPanelShare.cs     elevated scheduled task
                   LibreHardwareMonitor, registry values, disks → http://127.0.0.1:8830/api/state
 tray controller   agentpanel_display.ps1 -Watch + src/AgentPanelControl.cs   scheduled task, normal rights
                   tray icon and menu; starts the renderer once the service answers, restarts it if it exits

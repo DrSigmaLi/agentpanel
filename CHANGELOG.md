@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Several devices.** With `share` on, the data services of several machines exchange their data through one of them, the
+  hub: token usage is summed, each account's newest quota record wins, and every device's hardware can be shown on any
+  panel. Devices are paired with a one-time code (`share.ps1`). `install.ps1 -ServiceOnly` sets up a device without a panel.
+- **New sources.** `device:<id>/<reading>` names hardware readings without sensor ids, on this device too, and
+  `quota:codex/...` is the Codex quota, read by the service itself from the session logs.
+- `install.ps1` works in an ssh session (it took the workgroup for the user's domain) and stops when a task cannot be registered.
 - **README overview picture** (`docs/overview.png`): the bar screen's pages, the phone page and desktop mode in one
   picture, drawn by the panel from demo data.
 - **`-Png` for pictures.** A state file's `series` stands in for `/api/series`, so a page's charts draw without the

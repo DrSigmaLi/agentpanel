@@ -7,7 +7,8 @@
 // id) are looked up by the PowerShell host every 5 minutes and handed over with SetDisks.
 //
 //   GET /api/state    { "t", "elevated", "lhm": { id: value }, "ext": { index: value }, "disks": [ { label, id } ],
-//                       "usage": { "claude": {...}, "codex": {...} } }   (usage: when scanning is on, see Usage)
+//                       "usage": { "claude": {...}, "codex": {...} },      (usage: when scanning is on, see Usage)
+//                       "device", "devices", "quota" }                     (see AgentPanelShare.cs)
 //   GET /api/sensors  [ { "id", "hardware", "name", "type", "value" } ]: every sensor, for writing a layout
 //   GET /api/series   { "step": 60, "end": unix s, "data": { source: [24 h of values, oldest first, null = none] } }
 //                     the sources of the configuration's "record", sampled once a minute (see Series)
@@ -33,6 +34,7 @@
 //                         set; "networks": each connected network and whether Windows calls it Private or Public)
 //   POST /api/remote      { "enabled": bool }: save remote.enabled and open or close the listener and the firewall
 //                         rule at once (see SetRemote)
+//   GET /api/share, POST /api/share/code, /join, /remove   (127.0.0.1 only) sharing between devices
 // On the remote listener every /m/api request must carry the access key in the header "X-AgentPanel-Key".
 using System;
 using System.Collections.Generic;
@@ -116,6 +118,7 @@ namespace AgentPanelService
                     foreach (var sub in h.SubHardware) foreach (var s in sub.Sensors) sensors.Add((s, s.Identifier.ToString(), sub.Name));
                 }
             }
+            Readings.Pick(hardware);
         }
 
         // Per hardware type: Update wall time and this thread's CPU time over the first 30 samples,
@@ -137,19 +140,22 @@ namespace AgentPanelService
         static readonly Dictionary<string, (PerformanceCounter read, PerformanceCounter write)> diskCounters =
             new Dictionary<string, (PerformanceCounter, PerformanceCounter)>();
         static volatile bool rebuildCounters = true;
+        static readonly Dictionary<string, string> letterDisk = new Dictionary<string, string>();   // "c" -> "/nvme/1"
 
         // The PhysicalDisk instance of a storage id ends in Windows' disk number: "/hdd/4" is "4 H:".
         static void BuildDiskCounters()
         {
             foreach (var c in diskCounters.Values) { c.read.Dispose(); c.write.Dispose(); }
-            diskCounters.Clear();
+            diskCounters.Clear(); letterDisk.Clear();
             var instances = new PerformanceCounterCategory("PhysicalDisk").GetInstanceNames();
+            Readings.Letters = instances.SelectMany(i => i.Split(' ').Skip(1)).Where(x => x.Length == 2 && x[1] == ':').ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var h in hardware.Where(h => h.HardwareType == HardwareType.Storage))
             {
                 var id = h.Identifier.ToString();
                 var num = id.Substring(id.LastIndexOf('/') + 1);
                 var inst = instances.FirstOrDefault(i => i.Split(' ')[0] == num);
                 if (inst == null) continue;
+                foreach (var part in inst.Split(' ').Skip(1)) if (part.Length == 2 && part[1] == ':') letterDisk[part.Substring(0, 1).ToLowerInvariant()] = id;
                 diskCounters[id] = (new PerformanceCounter("PhysicalDisk", "% Disk Read Time", inst, true),
                                     new PerformanceCounter("PhysicalDisk", "% Disk Write Time", inst, true));
             }
@@ -242,7 +248,12 @@ namespace AgentPanelService
                     }
             }
             sb.Append("},\"disks\":").Append(disksJson);
-            if (Usage.Enabled) sb.Append(",\"usage\":").Append(Usage.Json);
+            if (Usage.Enabled || Share.On) sb.Append(",\"usage\":").Append(Usage.Json);
+            var busy = new Dictionary<string, double[]>();
+            foreach (var kv in letterDisk)
+                if (activity.TryGetValue(kv.Value + "/load/51", out var rd) && activity.TryGetValue(kv.Value + "/load/52", out var wr)) busy[kv.Key] = new[] { rd, wr };
+            Share.SetOwn(Readings.Now(busy), extNow);
+            Share.AppendState(sb);
             sb.Append('}');
             stateJson = Encoding.UTF8.GetBytes(sb.ToString());
             Series.Offer(LhmValue, extNow);
@@ -346,6 +357,13 @@ namespace AgentPanelService
                     if (!post) { Send(ctx, 200, Json, RemoteInfo()); break; }
                     try { Send(ctx, 200, Json, SetRemote(Body(q))); }
                     catch (Exception ex) { Log("phone page switch failed: " + ex.Message); Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
+                    break;
+                case "/api/share":
+                    Send(ctx, 200, Json, Share.Info()); break;
+                case "/api/share/code": case "/api/share/join": case "/api/share/remove":
+                    if (!post) { Send(ctx, 405, "text/plain", Encoding.UTF8.GetBytes("POST")); break; }
+                    try { Send(ctx, 200, Json, Share.Change(path, Body(q))); }
+                    catch (Exception ex) { Send(ctx, 400, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message)); }
                     break;
                 case "/api/screens":
                     var scr = Path.Combine(logsDir, "screens.json");
@@ -732,11 +750,57 @@ namespace AgentPanelService
             // provider -> 10-minute bucket (unix s / 600) -> { total, input, output, cache read }
             public Dictionary<string, Dictionary<long, long[]>> Buckets = new Dictionary<string, Dictionary<long, long[]>>
                 { ["codex"] = new Dictionary<long, long[]>(), ["claude"] = new Dictionary<long, long[]>(), ["antigravity"] = new Dictionary<long, long[]>() };
+            public QuotaRecord CodexQuota;   // the newest rate_limits record seen in this device's Codex logs
         }
         static StateData data = new StateData();
         // Claude messages counted in this run: id -> counted { total, input, output, cache }
         static readonly Dictionary<string, long[]> claudeSeen = new Dictionary<string, long[]>();
         static bool firstPassDone;
+
+        // What the sharing part and the JSON read: a copy of the buckets, made after each scan that changed them
+        // and never changed afterwards. Rev counts the copies; Epoch names this run, whose revisions these are.
+        // A provider goes by its account's key here (Share.Key).
+        static readonly object snapLock = new object(), jsonLock = new object();
+        static Dictionary<string, Dictionary<long, long[]>> snap = new Dictionary<string, Dictionary<long, long[]>>();
+        static long snapRev;
+        static readonly string Epoch = Guid.NewGuid().ToString("N");
+        static long touched = long.MaxValue;                                          // the oldest bucket changed since the last copy
+        static readonly SortedDictionary<long, long> changedFrom = new SortedDictionary<long, long>();   // revision -> the oldest bucket it changed
+
+        static void Publish()
+        {
+            var s = new Dictionary<string, Dictionary<long, long[]>>();
+            foreach (var p in data.Buckets) s[Share.Key(p.Key)] = p.Value.ToDictionary(k => k.Key, k => (long[])k.Value.Clone());
+            lock (snapLock) { snap = s; snapRev++; changedFrom[snapRev] = touched; touched = long.MaxValue; if (changedFrom.Count > 5000) changedFrom.Remove(changedFrom.Keys.First()); }
+        }
+        public static (Dictionary<string, Dictionary<long, long[]>> buckets, string epoch, long rev) Current() { lock (snapLock) return (snap, Epoch, snapRev); }
+        // The oldest bucket changed by the revisions after rev; 0 (everything) when one of them is no longer known.
+        public static long ChangedSince(long rev)
+        {
+            lock (snapLock)
+            {
+                long min = long.MaxValue;
+                for (long r = rev + 1; r <= snapRev; r++) { if (!changedFrom.TryGetValue(r, out var k)) return 0; min = Math.Min(min, k); }
+                return Math.Max(0, min);
+            }
+        }
+        public static void Acknowledged(long rev) { lock (snapLock) foreach (var k in changedFrom.Keys.Where(k => k <= rev).ToList()) changedFrom.Remove(k); }
+        public static Dictionary<string, Dictionary<long, long[]>> Sum(IEnumerable<Dictionary<string, Dictionary<long, long[]>>> sets)
+        {
+            var o = new Dictionary<string, Dictionary<long, long[]>>();
+            foreach (var set in sets)
+                foreach (var p in set)
+                {
+                    if (!o.TryGetValue(p.Key, out var d)) o[p.Key] = d = new Dictionary<long, long[]>();
+                    foreach (var kv in p.Value)
+                    {
+                        if (!d.TryGetValue(kv.Key, out var a)) d[kv.Key] = a = new long[4];
+                        for (int i = 0; i < 4; i++) a[i] += kv.Value[i];
+                    }
+                }
+            return o;
+        }
+        public static void Rebuild() { try { BuildJson(); } catch (Exception ex) { Service.LogLine("usage totals: " + ex.Message); } }
 
         // claudeAccounts: "<provider>=<organization id>;..." (claudeSessions: the desktop app's session folder).
         public static void Start(string dir, string codex, string claudeDirs, string antigravity, string claudeSessionsDir, string claudeAccounts, int days)
@@ -765,9 +829,13 @@ namespace AgentPanelService
             }
             foreach (var p in Providers) if (!data.Buckets.ContainsKey(p)) data.Buckets[p] = new Dictionary<long, long[]>();
             foreach (var p in data.Buckets.Keys.Where(p => !Providers.Contains(p)).ToList()) data.Buckets.Remove(p);   // logins no longer configured
+            touched = 0;
+            Publish();
             BuildJson();
+            if (data.CodexQuota != null) Quota.Offer(Share.Key("codex"), data.CodexQuota);
             new Thread(() =>
             {
+                if (data.CodexQuota == null) try { CodexQuotaFromTails(); } catch (Exception ex) { Service.LogLine("codex quota: " + ex.Message); }
                 while (true)
                 {
                     var sw = Stopwatch.StartNew();
@@ -775,16 +843,19 @@ namespace AgentPanelService
                     {
                         long bytes = ScanAll();
                         Prune();
+                        if (touched != long.MaxValue) Publish();
                         if (bytes > 0 || !firstPassDone) Save();
                         if (!firstPassDone || sw.ElapsedMilliseconds > 5000)
                             Service.LogLine($"usage scan: {bytes / 1048576.0:F0} MB read in {sw.ElapsedMilliseconds / 1000.0:F1} s, {data.Files.Count} files known");
                         firstPassDone = true;
+                        Thread.CurrentThread.Priority = ThreadPriority.Normal;
                         BuildJson();
                     }
                     catch (Exception ex) { Service.LogLine("usage scan failed: " + ex.Message); }
                     Thread.Sleep(60000);
                 }
-            }) { IsBackground = true, Name = "usage", Priority = ThreadPriority.BelowNormal }.Start();
+            })   // the first read of a long history steps back for other work; the small reads after it must keep up on a busy machine
+            { IsBackground = true, Name = "usage", Priority = data.Files.Count == 0 ? ThreadPriority.BelowNormal : ThreadPriority.Normal }.Start();
         }
 
         // The desktop app's session files of the organizations in claude_accounts: cliSessionId -> provider.
@@ -1036,13 +1107,60 @@ namespace AgentPanelService
             long key = ts.ToUnixTimeSeconds() / 600;
             if (!b.TryGetValue(key, out var a)) { a = new long[4]; b[key] = a; }
             a[0] += total; a[1] += input; a[2] += output; a[3] += cache;
+            if (key < touched) touched = key;
+        }
+
+        // The account's quota as a token_count event carries it: payload.rate_limits, whose windows (primary,
+        // secondary) are told apart by their length. Other limits (limit_id not "codex") are left alone.
+        static void CodexQuota(System.Text.Json.JsonElement root, System.Text.Json.JsonElement payload)
+        {
+            if (!payload.TryGetProperty("rate_limits", out var rl) || rl.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            if (rl.TryGetProperty("limit_id", out var lid) && lid.ValueKind == System.Text.Json.JsonValueKind.String && lid.GetString() != "codex") return;
+            if (!root.TryGetProperty("timestamp", out var tsEl) || !DateTimeOffset.TryParse(tsEl.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var ts)) return;
+            var rec = new QuotaRecord { At = ts.ToUnixTimeSeconds(), From = Share.Id };
+            // one from a wrong clock would hide every later record
+            if (rec.At > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300 || (data.CodexQuota != null && data.CodexQuota.At >= rec.At)) return;
+            foreach (var name in new[] { "primary", "secondary" })
+            {
+                if (!rl.TryGetProperty(name, out var w) || w.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                if (!w.TryGetProperty("used_percent", out var used) || !w.TryGetProperty("resets_at", out var reset)
+                    || used.ValueKind != System.Text.Json.JsonValueKind.Number || reset.ValueKind != System.Text.Json.JsonValueKind.Number) continue;
+                long minutes = L(w, "window_minutes");
+                if (minutes == 10080) rec.W["week"] = new[] { used.GetDouble() / 100, reset.GetDouble() };
+                else if (minutes == 300) rec.W["five"] = new[] { used.GetDouble() / 100, reset.GetDouble() };
+            }
+            if (rec.W.Count == 0) return;
+            data.CodexQuota = rec;
+            Quota.Offer(Share.Key("codex"), rec);
+        }
+
+        // Logs read before the quota was kept: look for its newest record in the ends of the newest files.
+        static void CodexQuotaFromTails()
+        {
+            if (!Directory.Exists(codexRoot)) return;
+            foreach (var f in new DirectoryInfo(codexRoot).EnumerateFiles("*.jsonl", SearchOption.AllDirectories).OrderByDescending(f => f.LastWriteTimeUtc).Take(10))
+            {
+                using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var buf = new byte[(int)Math.Min(2 << 20, fs.Length)];
+                fs.Seek(-buf.Length, SeekOrigin.End);
+                int n = fs.ReadAtLeast(buf, buf.Length, false);
+                foreach (var line in Encoding.UTF8.GetString(buf, 0, n).Split('\n').Reverse().Where(l => l.Contains("\"token_count\"", StringComparison.Ordinal)).Take(20))
+                    try
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(line);
+                        if (doc.RootElement.TryGetProperty("payload", out var p)) CodexQuota(doc.RootElement, p);
+                    }
+                    catch (System.Text.Json.JsonException) { }   // the cut first line, or one being written
+            }
         }
 
         static void Codex(ReadOnlySpan<byte> line, FileState st)
         {
             using var doc = System.Text.Json.JsonDocument.Parse(line.ToArray());
             var r = doc.RootElement;
-            if (!r.TryGetProperty("payload", out var p) || !p.TryGetProperty("info", out var info) || info.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            if (!r.TryGetProperty("payload", out var p) || p.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            CodexQuota(r, p);
+            if (!p.TryGetProperty("info", out var info) || info.ValueKind != System.Text.Json.JsonValueKind.Object) return;
             if (!info.TryGetProperty("total_token_usage", out var u)) return;
             if (!r.TryGetProperty("timestamp", out var tsEl) || !DateTimeOffset.TryParse(tsEl.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var ts)) return;
             var now = new[] { L(u, "input_tokens"), L(u, "cached_input_tokens"), L(u, "output_tokens"), L(u, "total_tokens") };
@@ -1105,14 +1223,19 @@ namespace AgentPanelService
         // { "<provider>": { today, d7, d30, today_in, today_out, today_cache, rate24h: [144 totals, oldest first] }, "ready" }
         static void BuildJson()
         {
+          lock (jsonLock)
+          {
+            var others = Share.OtherUsage();
+            var mine = Current().buckets;
+            var total = others.Count == 0 ? mine : Sum(others.Prepend(mine));
             var sb = new StringBuilder("{");
             long nowKey = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 600;
             long todayKey = new DateTimeOffset(DateTime.Today).ToUnixTimeSeconds() / 600;
             long k7 = nowKey - 7 * 144, k30 = nowKey - 30 * 144;
             bool first = true;
-            foreach (var p in Providers)
+            foreach (var p in Providers.Select(Share.Key).Concat(total.Keys).Distinct().ToList())
             {
-                var b = data.Buckets[p];
+                if (!total.TryGetValue(p, out var b)) continue;
                 if (p == "antigravity" && b.Count == 0 && !Directory.Exists(agRoot)) continue;
                 long today = 0, d7 = 0, d30 = 0, tin = 0, tout = 0, tcache = 0;
                 foreach (var kv in b)
@@ -1122,7 +1245,7 @@ namespace AgentPanelService
                     if (kv.Key >= todayKey) { today += kv.Value[0]; tin += kv.Value[1]; tout += kv.Value[2]; tcache += kv.Value[3]; }
                 }
                 if (!first) sb.Append(','); first = false;
-                sb.Append('"').Append(p).Append("\":{\"today\":").Append(today.ToString(Inv)).Append(",\"d7\":").Append(d7.ToString(Inv))
+                sb.Append(System.Text.Json.JsonSerializer.Serialize(p)).Append(":{\"today\":").Append(today.ToString(Inv)).Append(",\"d7\":").Append(d7.ToString(Inv))
                   .Append(",\"d30\":").Append(d30.ToString(Inv)).Append(",\"today_in\":").Append(tin.ToString(Inv))
                   .Append(",\"today_out\":").Append(tout.ToString(Inv)).Append(",\"today_cache\":").Append(tcache.ToString(Inv)).Append(",\"rate24h\":[");
                 for (long k = nowKey - 143; k <= nowKey; k++)
@@ -1134,6 +1257,7 @@ namespace AgentPanelService
             }
             sb.Append(",\"ready\":").Append(firstPassDone ? "true" : "false").Append('}');
             Json = sb.ToString();
+          }
         }
     }
 
@@ -1196,7 +1320,7 @@ namespace AgentPanelService
                     Array.Copy(arr, shift, arr, 0, Keep - shift);
                     for (int i = Keep - shift; i < Keep; i++) arr[i] = null;
                     double? v = s.StartsWith("ext:", StringComparison.Ordinal) ? (ext.TryGetValue(s.Substring(4), out var e) ? e : (double?)null)
-                              : s.StartsWith("lhm:", StringComparison.Ordinal) ? lhm(s.Substring(4)) : null;
+                              : s.StartsWith("lhm:", StringComparison.Ordinal) ? lhm(s.Substring(4)) : Share.Value(s);
                     arr[Keep - 1] = v;
                 }
                 lastMinute = nowMin;

@@ -126,6 +126,16 @@ Windows 11 会把新的托盘图标先放进隐藏区（任务栏右下角的 `^
 Set-ItemProperty 'HKCU:\SOFTWARE\HWiNFO64\VSB' -Name ValueRaw900 -Value '184.2'
 ```
 
+## 多台设备
+
+同一个账号在几台机器上用时，可以让每台机器都运行数据服务，其中一台当汇总点（hub），别的（member）把数据报给它。每个面板显示的都是合并后的结果：token 相加，额度取最新的一条记录，每台设备的硬件读数都能显示。
+
+1. 汇总点：配置里写 `"share": { "role": "hub" }`，用管理员权限运行 `install.ps1`；不带面板的机器加 `-ServiceOnly`。
+2. 其他设备：配置里写 `"share": { "role": "member", "hub": "http://<汇总点>:8832" }`，再重启数据服务。
+3. 在汇总点运行 `./share.ps1 -NewCode`，在其他设备运行 `./share.ps1 -Join <配对码>`。
+
+只传数字、名称和时间，不传登录凭据和对话内容。详见英文 README 的 [Several devices](README.md#several-devices)。
+
 ## 许可
 
 本项目使用 MIT 许可，见 [LICENSE](LICENSE)。`get_dependencies.ps1` 会从 nuget.org 下载 LibreHardwareMonitorLib（MPL-2.0）和 SkiaSharp（MIT）；这两个库都不包含在本仓库里。
