@@ -660,6 +660,15 @@ namespace AgentPanel
                         if (History.TryGetValue(p.Name, out var list))
                             foreach (var x in p.Value.EnumerateArray()) if (x.ValueKind == JsonValueKind.Number) list.Add(x.GetDouble());
             }
+            // "series": recorded sources as /api/series gives them (one value a minute, oldest first, null: none)
+            if (r.TryGetProperty("series", out var sr) && sr.ValueKind == JsonValueKind.Object)
+            {
+                var d = new Dictionary<string, double?[]>();
+                foreach (var p in sr.EnumerateObject())
+                    if (p.Value.ValueKind == JsonValueKind.Array)
+                        d[p.Name] = p.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number ? x.GetDouble() : (double?)null).ToArray();
+                Series = d;
+            }
         }
 
         // /api/series: one value a minute for 24 h per recorded source, oldest first (null: none).
@@ -2236,22 +2245,24 @@ namespace AgentPanel
 
         // One frame to a PNG, without a window: from the service (polled `polls` times, a second apart),
         // or from a state file when statePath is given. pageId picks the page (default: the first usable);
-        // a corners page is drawn over a neutral stand-in for the wallpaper.
-        public static void RenderPng(string url, string configPath, string statePath, string path, int polls, string pageId = "")
+        // a corners page is drawn over a neutral stand-in for the wallpaper, or over nothing (transparent) for
+        // compositing into another picture.
+        public static void RenderPng(string url, string configPath, string statePath, string path, int polls, string pageId = "", bool transparent = false)
         {
             var layout = Layout.Load(configPath);
             var feed = new Feed(url, layout.HistorySources);
             if (!string.IsNullOrEmpty(statePath)) feed.LoadFile(statePath);
             else for (int i = 0; i < polls; i++) { feed.PollOnce(); if (i < polls - 1) Thread.Sleep(1000); }
             if (string.IsNullOrEmpty(statePath)) feed.PollSeries();
-            using (var img = RenderPage(layout, feed, pageId))
+            using (var img = RenderPage(layout, feed, pageId, transparent))
             using (var data = img.Encode(SKEncodedImageFormat.Png, 100))
                 File.WriteAllBytes(path, data.ToArray());
         }
 
         // One page of a layout drawn offscreen (a corners page over a stand-in for the wallpaper): for -Png
-        // and for the settings page's preview. pageId "" or unknown: the first usable page.
-        public static SKImage RenderPage(Layout layout, Feed feed, string pageId)
+        // and for the settings page's preview. pageId "" or unknown: the first usable page. transparent: a corners
+        // page's areas over nothing instead of the stand-in.
+        public static SKImage RenderPage(Layout layout, Feed feed, string pageId, bool transparent = false)
         {
             var panel = new Panel(layout, feed);
             var usable = layout.Pages.Where(p => p.Enabled && PageDef.Supported(p.Kind)).ToList();
@@ -2267,7 +2278,7 @@ namespace AgentPanel
                     using (var cv = new SKCanvas(bmpA)) { panel.DrawCorner(cv, a, name.EndsWith("right"), PanelForm.AreaW, PanelForm.AreaH); cv.Flush(); }
                     parts.Add((name, SKImage.FromBitmap(bmpA)));
                 }
-                img = ComposeCorners(parts);
+                img = ComposeCorners(parts, transparent);
             }
             else if (page.Kind == "agents")
             {
@@ -2285,11 +2296,14 @@ namespace AgentPanel
             return img;
         }
 
-        // The corner areas of a corners page laid over a neutral stand-in for the wallpaper (previews only).
-        public static SKImage ComposeCorners(IEnumerable<(string corner, SKImage image)> parts)
+        // The corner areas of a corners page laid over a neutral stand-in for the wallpaper (previews only), or over
+        // nothing when transparent.
+        public static SKImage ComposeCorners(IEnumerable<(string corner, SKImage image)> parts, bool transparent = false)
         {
             using var surf = SKSurface.Create(new SKImageInfo(Panel.W, Panel.H, SKColorType.Bgra8888, SKAlphaType.Premul));
             var k = surf.Canvas;
+            k.Clear(SKColors.Transparent);
+            if (!transparent)
             using (var bg = new SKPaint())
             {
                 bg.Shader = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(Panel.W, Panel.H),

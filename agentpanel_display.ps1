@@ -6,8 +6,9 @@
 .DESCRIPTION
   (no switch)    run the renderer window in this process until it is closed
   -Png <path>    draw one frame to a PNG, no window: from the running service, or with -State from a
-                 state file (examples\demo_state.json draws the screenshot in the README). -Page <id>
-                 picks the page; a "corners" page is drawn over a neutral stand-in for the wallpaper
+                 state file (examples\demo_state.json draws the screenshot in the README; its "series"
+                 stands in for /api/series). -Page <id> picks the page; a "corners" page is drawn over a
+                 neutral stand-in for the wallpaper, or with -Transparent over nothing, for compositing
   -Watch         run the controller: the tray icon and menu, and the watcher that starts the renderer
                  (this script with no switch, in a child process) once the data service answers and
                  restarts it when it exits. This is what the "display" scheduled task runs.
@@ -33,6 +34,7 @@ param(
     [string] $State,
     [string] $Page = '',
     [int] $Polls = 3,
+    [switch] $Transparent,
     [switch] $Watch,
     [switch] $Settings,
     [string] $Section = ''
@@ -99,7 +101,7 @@ $dll = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelRenderer.cs'
 if ($Png) {
     $out = [IO.Path]::GetFullPath($Png, (Get-Location).Path)
     $statePath = if ($State) { (Resolve-Path -LiteralPath $State).Path } else { '' }
-    [AgentPanel.Program]::RenderPng($Url, $cfg.file, $statePath, $out, $Polls, $Page)
+    [AgentPanel.Program]::RenderPng($Url, $cfg.file, $statePath, $out, $Polls, $Page, [bool]$Transparent)
     return
 }
 Write-PanelLog $RendererLog ('pid {0}: loaded {1} after {2} ms' -f $PID, (Split-Path $dll -Leaf), $startClock.ElapsedMilliseconds)
