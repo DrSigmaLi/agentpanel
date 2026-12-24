@@ -275,7 +275,8 @@ function liveValue(src) {
   const [kind, id] = [src.slice(0, src.indexOf(':')), src.slice(src.indexOf(':') + 1)];
   if (kind === 'lhm') return state.lhm?.[id];
   if (kind === 'ext') return state.ext?.[id];
-  if (kind === 'usage') { const [p, f] = id.split('.'); return state.usage?.[p]?.[f]; }
+  if (kind === 'device' || kind === 'quota') { const cut = id.indexOf('/'), o = (kind === 'device' ? state.devices : state.quota)?.[id.slice(0, cut)], n = id.slice(cut + 1); return o?.v?.[n] ?? o?.[n]; }
+  if (kind === 'usage') { const cut = id.lastIndexOf('.'); return state.usage?.[id.slice(0, cut)]?.[id.slice(cut + 1)]; }
   return undefined;
 }
 const fmt = v => v === undefined || v === null ? '—' : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : (Math.round(v * 10) / 10).toString();
@@ -297,6 +298,8 @@ async function pollState() {
 function fillSources() {
   const opts = [];
   for (const [id, v] of Object.entries(state.ext || {})) opts.push([`ext:${id}`, `external ${id}`, v]);
+  for (const [k, q] of Object.entries(state.quota || {})) for (const [n, v] of Object.entries(q)) if (typeof v === 'number') opts.push([`quota:${k}/${n}`, `quota ${k}`, v]);
+  for (const [d, o] of Object.entries(state.devices || {})) { opts.push([`device:${d}/online`, o.name, o.online]); for (const [n, v] of Object.entries(o.v || {})) opts.push([`device:${d}/${n}`, o.name, v]); }
   for (const [id, v] of Object.entries(state.lhm || {})) opts.push([`lhm:${id}`, sensors[id] || '', v]);
   for (const [p, o] of Object.entries(state.usage || {})) if (o && typeof o === 'object')
     for (const [f, v] of Object.entries(o)) if (typeof v === 'number') opts.push([`usage:${p}.${f}`, `${p} tokens ${f}`, v]);

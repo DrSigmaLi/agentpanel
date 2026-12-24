@@ -17,9 +17,15 @@
   With remote.enabled it also adds an inbound firewall rule, "Agent Panel phone page", for remote.port
   over TCP: Private network profile only, from the local subnet only. Without it, the rule is removed.
 
-  Remove the tasks and the rule with uninstall.ps1.
+  With share.role "hub" it adds the rule "Agent Panel sharing" for share.port over TCP: Private network profile only,
+  from the local subnet and from Tailscale's addresses (100.64.0.0/10). Otherwise that rule is removed.
+
+  Remove the tasks and the rules with uninstall.ps1.
+
+.PARAMETER ServiceOnly
+  Register the data service alone: for a device that shares its data and shows no panel. SkiaSharp is not needed.
 #>
-param([string] $Config)
+param([string] $Config, [switch] $ServiceOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
 
@@ -36,13 +42,14 @@ if (-not $Config) {
     }
 }
 $cfg = Get-PanelConfig $Config
-foreach ($f in @((Join-Path $cfg.paths.lhm 'LibreHardwareMonitorLib.dll'), (Join-Path $cfg.paths.skia 'SkiaSharp.dll'),
-                 (Join-Path $cfg.paths.skia 'libSkiaSharp.dll'))) {
+$need = @(Join-Path $cfg.paths.lhm 'LibreHardwareMonitorLib.dll')
+if (-not $ServiceOnly) { $need += (Join-Path $cfg.paths.skia 'SkiaSharp.dll'), (Join-Path $cfg.paths.skia 'libSkiaSharp.dll') }
+foreach ($f in $need) {
     if (-not (Test-Path -LiteralPath $f)) { throw "$f not found: run get_dependencies.ps1 first" }
 }
 
 $pwsh = (Get-Process -Id $PID).Path
-$user = "$env:USERDOMAIN\$env:USERNAME"
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name   # USERDOMAIN is the workgroup in an ssh session
 function Register-PanelTask([string] $Name, [string] $Script, [string] $Extra, [string] $RunLevel) {
     $file = Join-Path $PSScriptRoot $Script
     $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument (
@@ -50,9 +57,11 @@ function Register-PanelTask([string] $Name, [string] $Script, [string] $Extra, [
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $RunLevel
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
-        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 5
+    # 5 is the normal class. The default, 7, is below normal: on a busy machine the service then answers too late
+    # to be of use (requests from other devices timed out after 20 s at 100 % CPU).
     if (Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $Name }
-    Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Write-Host "registered: $Name"
 }
 
@@ -63,7 +72,7 @@ Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" |
     Where-Object { $_.CommandLine -like '*agentpanel_display.ps1*' -and $_.ProcessId -ne $PID } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Register-PanelTask $cfg.tasks.service 'agentpanel_service.ps1' '' 'Highest'
-Register-PanelTask $cfg.tasks.display 'agentpanel_display.ps1' '-Watch' 'Limited'
+if (-not $ServiceOnly) { Register-PanelTask $cfg.tasks.display 'agentpanel_display.ps1' '-Watch' 'Limited' }
 $ruleName = 'Agent Panel phone page'
 Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 if ($cfg.remote.enabled) {
@@ -71,6 +80,13 @@ if ($cfg.remote.enabled) {
         -LocalPort ([int]$cfg.remote.port) -Profile Private -RemoteAddress LocalSubnet | Out-Null
     Write-Host "firewall: $ruleName allows TCP $($cfg.remote.port) from the local subnet on Private networks"
 }
+$shareRule = 'Agent Panel sharing'
+Get-NetFirewallRule -DisplayName $shareRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+if ($cfg.share.role -eq 'hub') {
+    New-NetFirewallRule -DisplayName $shareRule -Direction Inbound -Action Allow -Protocol TCP `
+        -LocalPort ([int]$cfg.share.port) -Profile Private -RemoteAddress LocalSubnet, '100.64.0.0/10' | Out-Null
+    Write-Host "firewall: $shareRule allows TCP $($cfg.share.port) from the local subnet and Tailscale on Private networks"
+}
 Start-ScheduledTask -TaskName $cfg.tasks.service
-Start-ScheduledTask -TaskName $cfg.tasks.display
+if (-not $ServiceOnly) { Start-ScheduledTask -TaskName $cfg.tasks.display }
 Write-Host "started. Config: $($cfg.file); logs: $($cfg.paths.logs)"

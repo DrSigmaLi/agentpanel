@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Stop Agent Panel and remove its two scheduled tasks and its firewall rule. Run elevated.
+  Stop Agent Panel and remove its scheduled tasks and its firewall rules. Run elevated.
 
 .DESCRIPTION
   Ends the tray controller, the renderer and the data service, and unregisters the tasks named in the
@@ -22,8 +22,10 @@ foreach ($id in Get-ServicePid ([int]$cfg.port)) { & taskkill.exe /F /T /PID $id
 Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" |
     Where-Object { $_.CommandLine -like '*agentpanel_display.ps1*' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-if (Get-NetFirewallRule -DisplayName 'Agent Panel phone page' -ErrorAction SilentlyContinue) {
-    Remove-NetFirewallRule -DisplayName 'Agent Panel phone page'
-    Write-Host 'removed: firewall rule Agent Panel phone page'
+foreach ($rule in 'Agent Panel phone page', 'Agent Panel sharing') {
+    if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
+        Remove-NetFirewallRule -DisplayName $rule
+        Write-Host "removed: firewall rule $rule"
+    }
 }
 Write-Host 'Agent Panel stopped.'

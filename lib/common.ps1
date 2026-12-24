@@ -25,6 +25,10 @@ $script:PanelDefaults = @{
     # request must carry the access key, kept in <paths.logs>\remote_key.txt, made on first start.
     # pages: the page ids it shows, in order (empty = every enabled page).
     remote    = @{ enabled = $false; port = 8831; pages = @() }
+    # Several devices, one set of data (off by default). role: "off", "member" (pushes to the hub) or "hub"
+    # (listens on port; listen "+" is every address of this PC). hub: the hub's address, or several tried in order. accounts: { "codex": "work" } names an
+    # account other than the main one. Pair a member with share.ps1.
+    share     = @{ role = 'off'; device = ''; name = ''; hub = @(); listen = '+'; port = 8832; accounts = @{} }
 }
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -91,12 +95,12 @@ function Resolve-PanelReferences([string[]] $Refs) {
     }
 }
 
-# Compile a C# file once per content and PowerShell version, and load it. Compiled to a temporary name
+# Compile C# files (into one assembly) once per content and PowerShell version, and load it. Compiled to a temporary name
 # first: a failed compile leaves an empty file, which must not become the cache. If another process
 # compiled the same source meanwhile, its file is kept.
-function Import-PanelCompiled([string] $Source, [string] $Name, [string[]] $Refs, [string] $BuildDir) {
+function Import-PanelCompiled([string[]] $Source, [string] $Name, [string[]] $Refs, [string] $BuildDir) {
     New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
-    $bytes = [IO.File]::ReadAllBytes($Source) + [Text.Encoding]::UTF8.GetBytes($PSVersionTable.PSVersion.ToString())
+    $bytes = [byte[]]@($Source | ForEach-Object { [IO.File]::ReadAllBytes($_) }) + [Text.Encoding]::UTF8.GetBytes($PSVersionTable.PSVersion.ToString())
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0, 12)
     $dll = Join-Path $BuildDir "${Name}_$hash.dll"
     if (-not (Test-Path -LiteralPath $dll)) {
