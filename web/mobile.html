@@ -147,7 +147,8 @@ var WORDS = {
   connect: ['To show this on a phone or tablet: tray menu → Display mode → Phone or tablet…, then scan the QR code.', '要在手机或平板上显示：托盘菜单 → 显示方式 → 手机 / 平板…，然后扫描二维码。'],
   fullscreen: ['Full screen', '全屏'],
   left: ['{0}% left', '剩余 {0}%'], used24: ['{0}% used in 24 h', '24 小时用掉 {0}%'], tokens24: ['{0} tokens · 24 h', '24 小时 {0} token'],
-  ago24: ['24 h ago', '24 小时前'], ago12: ['12 h ago', '12 小时前'], now: ['now', '现在']
+  ago24: ['24 h ago', '24 小时前'], ago12: ['12 h ago', '12 小时前'], now: ['now', '现在'],
+  readago: ['last updated {0} ago', '上次更新：{0}前']
 };
 var DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], DAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 var zh = /^zh/i.test(navigator.language || '');
@@ -156,6 +157,20 @@ function t(k, a) { var w = WORDS[k] ? WORDS[k][zh ? 1 : 0] : k; return a === und
 function day(d) { return (zh ? DAYS_ZH : DAYS_EN)[d.getDay()]; }
 function two(n) { return (n < 10 ? '0' : '') + n; }
 function hm(d) { return two(d.getHours()) + ':' + two(d.getMinutes()); }
+// A length of time in its two largest units: "2 h 45 min", "3 d 4 h".
+function age(s) {
+  var m = Math.max(0, Math.floor(s / 60)), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  var D = zh ? ' 天' : ' d', H = zh ? ' 小时' : ' h', M = zh ? ' 分钟' : ' min';
+  if (d) return d + D + (h % 24 ? ' ' + h % 24 + H : '');
+  if (h) return h + H + (m % 60 ? ' ' + m % 60 + M : '');
+  return m + M;
+}
+// Once a quota was last read longer ago than the card allows: how long ago, in amber. The numbers stay as read.
+function ageLine(a) {
+  var at = V(a.read_at), old = at === null ? 0 : Date.now() / 1000 - at;
+  return at === null || old < num(a, 'read_max_minutes', 15) * 60 ? '' :
+    '<div class="small" style="color:#FFC53D;font-weight:600;margin:-4px 0 8px">● ' + t('readago', age(old)) + '</div>';
+}
 
 // ---------------------------------------------------------------- drawing pieces
 var gid = 0;
@@ -247,6 +262,7 @@ function agentCard(a) {
   var l7 = V(a.left7);
   var h = '<div class="card"><div class="row" style="align-items:center;-webkit-align-items:center;margin-bottom:8px"><span><span class="title">' + esc(a.name) + '</span><span class="org">' + esc(a.org) + '</span></span>' +
     '<span class="big" style="color:' + (l7 === null ? '#8C90A6' : quotaColor(l7 / 100)) + '">' + (l7 === null ? '–' : F(l7) + '%') + '</span></div>';
+  h += ageLine(a);
   h += windowRow(t('h5'), V(a.left5), V(a.window5), V(a.reset5), false, t('no5h'));
   h += windowRow(t('d7'), l7, V(a.week_left), V(a.reset7), true, t('nodata'), 'thick');
   if (a.extra && a.extra.left) {
