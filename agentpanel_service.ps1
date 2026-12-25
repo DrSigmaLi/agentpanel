@@ -10,10 +10,13 @@
                       disks  [ { label, id } ]  one row per physical disk with a drive letter and at least
                              disks.min_size_gb, looked up again every 5 minutes
                       usage  token usage from the local Codex, Claude Code and Antigravity logs, when usage.enabled
+                      device, devices, quota  this device's id, the readings of every device, the accounts' quotas
   GET /api/sensors  every sensor with its id, hardware, name, type and value: use it to write a layout
   GET /api/series   the "record" sources, one value a minute for 24 h
   GET /m            the phone page; with remote.enabled also on remote.port of every address, where its
                     data needs the access key kept in <paths.logs>\remote_key.txt
+
+  With share.role "member" or "hub" the service exchanges its data with the other devices (src\AgentPanelShare.cs).
 
   The per-second work runs in src\AgentPanelService.cs, compiled by Add-Type at start and cached under
   paths.build by the file's hash. This script loads it, looks up the disks every 5 minutes, and keeps
@@ -61,14 +64,22 @@ $refs = @($lhmDll, 'System.Net.HttpListener', 'System.Net.Primitives', 'System.N
           'Microsoft.Win32.Registry', 'System.Collections', 'System.Linq', 'System.Threading', 'System.Threading.Thread',
           'System.Diagnostics.Process', 'System.Text.Json', 'System.Memory', 'System.Private.CoreLib',
           'System.Net.NetworkInformation', 'System.Net.Sockets', 'System.Security.Cryptography', 'System.Text.Encodings.Web',
-          'System.Runtime.InteropServices')
-$null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelService.cs') 'AgentPanelService' $refs $cfg.paths.build
+          'System.Runtime.InteropServices', 'System.Net.Http', 'System.IO.Compression', 'System.Threading.ThreadPool',
+          'System.IO.FileSystem.DriveInfo', 'System.Text.RegularExpressions')
+$null = Import-PanelCompiled @((Join-Path $PSScriptRoot 'src\AgentPanelService.cs'), (Join-Path $PSScriptRoot 'src\AgentPanelShare.cs')) 'AgentPanelService' $refs $cfg.paths.build
 $skip = @($cfg.sensors.skip_hardware) -join ','
 Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated, $Log, $skip))
 [AgentPanelService.Service]::SetExternal([string]$cfg.external.registry_key, [string]$cfg.external.value_prefix)
+[AgentPanelService.Service]::SetStale((@($cfg.external.stale.Keys | ForEach-Object { "$_=$($cfg.external.stale[$_])" }) -join ';'))
 [AgentPanelService.Service]::StorageSeconds = [int]$cfg.sensors.storage_seconds
 
 [AgentPanelService.Service]::SetPaths($cfg.file, $LogDir, (Join-Path $PSScriptRoot 'web'))
+
+# ------------------------------------------------------------------ this device, and sharing with others
+$share = $cfg.share
+$named = @($share.accounts.Keys | ForEach-Object { "$_=$($share.accounts[$_])" }) -join ';'
+[AgentPanelService.Share]::Setup([string]$share.role, [string]$share.device, [string]$share.name, $named,
+    (@($share.hub | Where-Object { $_ }) -join ';'), [string]$share.listen, [int]$share.port, $cfg.paths.data, $LogDir)
 
 # ------------------------------------------------------------------ token usage and minute series
 $cfgDir = Split-Path -Parent $cfg.file
@@ -126,10 +137,13 @@ function Update-Disks {
 }
 
 # ------------------------------------------------------------------ run
-$disks = Update-Disks
+# The disk rows can wait: a storage service that does not answer must not keep the sensors from being served.
+$disks = @()
+try { $disks = Update-Disks } catch { Write-PanelLog $Log "disk lookup failed, next try in 5 minutes: $($_.Exception.Message)" }
 Write-PanelLog $Log ('disks: ' + (($disks | ForEach-Object { "$($_.label)=$($_.id)" }) -join ', '))
 [AgentPanelService.Service]::SetMobilePages((@($cfg.remote.pages | Where-Object { $_ }) -join ','), [bool]$cfg.remote.enabled)
 [AgentPanelService.Service]::Start($Port)
+[AgentPanelService.Share]::Start()
 if ($cfg.remote.enabled) {
     $remotePort = [int]$cfg.remote.port
     if (-not $elevated) { Write-PanelLog $Log 'phone page not started: the service is not elevated' }

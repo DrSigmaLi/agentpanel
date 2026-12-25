@@ -234,7 +234,8 @@ const FIELD_ZH = { label: '名称', value: '数值来源', unit: '单位', style
   rings: '圆环', cells: '圆环格', bars: '磁盘条', rows: '数值行', fans: '风扇', x: '横坐标 px', offline: '离线判断', inner: '环内小字',
   inner_ring: '内环', ring: '环的数值', label_color: '名称颜色', sub_faint: '副文字变淡', load: '负载', temperature: '温度', power: '功耗',
   history: '曲线', card_fan: '显卡风扇', used: '已用', read: '读', write: '写', source: '来源', divide: '除以', missing: '无数据时显示',
-  extra: '第三条余量条', left: '剩余 %', reset: '重置时间', hours: '窗口长度（小时）', usage_label: 'token 标签（{0} 是数量）' };
+  extra: '第三条余量条', left: '剩余 %', reset: '重置时间', hours: '窗口长度（小时）', usage_label: 'token 标签（{0} 是数量）',
+  read_at: '额度读取时间', read_max_minutes: '超过几分钟没更新就提醒' };
 const FIELD_EN = { label: 'Label', value: 'Value source', unit: 'Unit', style: 'Style', sub: 'Second value', sub_unit: 'Second value unit',
   sub_decimals: 'Second value decimals', decimals: 'Decimals', min: 'Minimum', max: 'Maximum', title: 'Title', name: 'Name', org: 'Note',
   left7: '7-day left %', week_left: 'Week time left %', reset7: '7-day reset time', left5: '5 h left %', window5: '5 h window left %',
@@ -244,10 +245,10 @@ const FIELD_EN = { label: 'Label', value: 'Value source', unit: 'Unit', style: '
   ring: 'Ring value', label_color: 'Label colour', sub_faint: 'Second text dimmed', load: 'Load', temperature: 'Temperature', power: 'Power',
   history: 'Graph', card_fan: 'Graphics card fan', used: 'Used', read: 'Read', write: 'Write', source: 'Source', divide: 'Divide by',
   missing: 'Shown without data', extra: 'Third bar', left: 'Left %', reset: 'Reset time', hours: 'Window length (h)',
-  usage_label: 'Token label ({0} is the count)' };
+  usage_label: 'Token label ({0} is the count)', read_at: 'Quota read at', read_max_minutes: 'Warn after (minutes without an update)' };
 // "language": "zh-CN", "en", or "auto" / none: the language Windows shows (WebView2 reports it as the browser's).
 const resolveLang = l => !l || l === 'auto' ? (/^zh/i.test(navigator.language || '') ? 'zh-CN' : 'en') : (/^zh/i.test(l) ? 'zh-CN' : 'en');
-const SOURCE_KEYS = /^(value|sub|ring|inner_ring|left7|week_left|reset7|left5|window5|reset5|series|load|temperature|power|history|card_fan|used|read|write|source|offline|left|reset)$/;
+const SOURCE_KEYS = /^(value|sub|ring|inner_ring|left7|week_left|reset7|left5|window5|reset5|series|load|temperature|power|history|card_fan|used|read|write|source|offline|left|reset|read_at)$/;
 let T = ZH;
 
 // ---------------------------------------------------------------- state
@@ -275,7 +276,8 @@ function liveValue(src) {
   const [kind, id] = [src.slice(0, src.indexOf(':')), src.slice(src.indexOf(':') + 1)];
   if (kind === 'lhm') return state.lhm?.[id];
   if (kind === 'ext') return state.ext?.[id];
-  if (kind === 'usage') { const [p, f] = id.split('.'); return state.usage?.[p]?.[f]; }
+  if (kind === 'device' || kind === 'quota') { const cut = id.indexOf('/'), o = (kind === 'device' ? state.devices : state.quota)?.[id.slice(0, cut)], n = id.slice(cut + 1); return o?.v?.[n] ?? o?.[n]; }
+  if (kind === 'usage') { const cut = id.lastIndexOf('.'); return state.usage?.[id.slice(0, cut)]?.[id.slice(cut + 1)]; }
   return undefined;
 }
 const fmt = v => v === undefined || v === null ? '—' : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : (Math.round(v * 10) / 10).toString();
@@ -297,6 +299,8 @@ async function pollState() {
 function fillSources() {
   const opts = [];
   for (const [id, v] of Object.entries(state.ext || {})) opts.push([`ext:${id}`, `external ${id}`, v]);
+  for (const [k, q] of Object.entries(state.quota || {})) for (const [n, v] of Object.entries(q)) if (typeof v === 'number') opts.push([`quota:${k}/${n}`, `quota ${k}`, v]);
+  for (const [d, o] of Object.entries(state.devices || {})) { opts.push([`device:${d}/online`, o.name, o.online]); for (const [n, v] of Object.entries(o.v || {})) opts.push([`device:${d}/${n}`, o.name, v]); }
   for (const [id, v] of Object.entries(state.lhm || {})) opts.push([`lhm:${id}`, sensors[id] || '', v]);
   for (const [p, o] of Object.entries(state.usage || {})) if (o && typeof o === 'object')
     for (const [f, v] of Object.entries(o)) if (typeof v === 'number') opts.push([`usage:${p}.${f}`, `${p} tokens ${f}`, v]);
@@ -1010,6 +1014,7 @@ async function load() {
   try {
     const text = await (await api('/api/config')).text();
     cfg = JSON.parse(text);
+    pages();   // a configuration without pages gets its one page here, before it is remembered: it is no change of the user
     original = JSON.stringify(cfg);
   } catch (e) { $('main').innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
   T = resolveLang(cfg.language) === 'en' ? EN : ZH;
