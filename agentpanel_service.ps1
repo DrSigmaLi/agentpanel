@@ -65,11 +65,12 @@ $refs = @($lhmDll, 'System.Net.HttpListener', 'System.Net.Primitives', 'System.N
           'System.Diagnostics.Process', 'System.Text.Json', 'System.Memory', 'System.Private.CoreLib',
           'System.Net.NetworkInformation', 'System.Net.Sockets', 'System.Security.Cryptography', 'System.Text.Encodings.Web',
           'System.Runtime.InteropServices', 'System.Net.Http', 'System.IO.Compression', 'System.Threading.ThreadPool',
-          'System.IO.FileSystem.DriveInfo')
+          'System.IO.FileSystem.DriveInfo', 'System.Text.RegularExpressions')
 $null = Import-PanelCompiled @((Join-Path $PSScriptRoot 'src\AgentPanelService.cs'), (Join-Path $PSScriptRoot 'src\AgentPanelShare.cs')) 'AgentPanelService' $refs $cfg.paths.build
 $skip = @($cfg.sensors.skip_hardware) -join ','
 Write-PanelLog $Log ('hardware: ' + [AgentPanelService.Service]::Open($elevated, $Log, $skip))
 [AgentPanelService.Service]::SetExternal([string]$cfg.external.registry_key, [string]$cfg.external.value_prefix)
+[AgentPanelService.Service]::SetStale((@($cfg.external.stale.Keys | ForEach-Object { "$_=$($cfg.external.stale[$_])" }) -join ';'))
 [AgentPanelService.Service]::StorageSeconds = [int]$cfg.sensors.storage_seconds
 
 [AgentPanelService.Service]::SetPaths($cfg.file, $LogDir, (Join-Path $PSScriptRoot 'web'))
@@ -136,7 +137,9 @@ function Update-Disks {
 }
 
 # ------------------------------------------------------------------ run
-$disks = Update-Disks
+# The disk rows can wait: a storage service that does not answer must not keep the sensors from being served.
+$disks = @()
+try { $disks = Update-Disks } catch { Write-PanelLog $Log "disk lookup failed, next try in 5 minutes: $($_.Exception.Message)" }
 Write-PanelLog $Log ('disks: ' + (($disks | ForEach-Object { "$($_.label)=$($_.id)" }) -join ', '))
 [AgentPanelService.Service]::SetMobilePages((@($cfg.remote.pages | Where-Object { $_ }) -join ','), [bool]$cfg.remote.enabled)
 [AgentPanelService.Service]::Start($Port)

@@ -1,7 +1,7 @@
 // Agent Panel data service, the part about devices and accounts; compiled together with AgentPanelService.cs.
 //
 //   Readings  this device's hardware under plain names (cpu.load, gpu.temp, disk.c.used ...), so a layout
-//             can show another device without knowing its sensor ids
+//             can show another device without knowing its sensor ids; this device is also "device:self/..."
 //   Quota     the newest quota record of each account, whichever device it was made on
 //   Share     several devices, one set of data: members push to a hub, the hub merges and answers with the
 //             merged data (configuration "share", off by default)
@@ -17,7 +17,7 @@
 // Between devices only numbers, names and times travel: no credential, no text of a conversation, no path.
 //   POST /share/pair  { code, id, name } -> { key }: a one-time code, made on the hub, buys a device its own key
 //   POST /share/push  headers X-AgentPanel-Device and X-AgentPanel-Key. A device can write only its own data.
-//     request   { v, name, values, quota, usage?, usage_at, have }
+//     request   { v, name, values, age, quota, usage?, usage_at, have }     age: of the values, ms (left out: 0)
 //     reply     { v, usage_need | usage_ack, devices, quota, usage? }
 //   Token usage is sent as 10-minute buckets from the oldest one that changed ("from"), and only when it
 //   changed; "usage_at" says what the hub should already hold, so a hub that lost it asks for all of it.
@@ -97,6 +97,7 @@ namespace AgentPanelService
             var v = new Dictionary<string, double>();
             foreach (var kv in picked)
             {
+                if (Service.Failing(kv.Value.sensor.Identifier.ToString())) continue;
                 var x = kv.Value.sensor.Value;
                 if (x.HasValue && !float.IsNaN(x.Value) && !float.IsInfinity(x.Value)) v[kv.Key] = x.Value / kv.Value.divide;
             }
@@ -173,10 +174,12 @@ namespace AgentPanelService
         static readonly Dictionary<string, QuotaRecord> all = new Dictionary<string, QuotaRecord>();
 
         // The newest record of an account wins, by its own time and not by when it arrived. One from the
-        // future (a wrong clock) is refused: it would win for good. Returns whether it was taken.
+        // future (a wrong clock) is refused: it would win for good; so is one with a number too large to write down
+        // again (1e999), which would make the whole state unreadable. Returns whether it was taken.
         public static bool Offer(string key, QuotaRecord r)
         {
             if (r == null || r.W == null || r.W.Count == 0 || r.At > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300) return false;
+            if (r.W.Values.Any(w => w != null && w.Any(x => !double.IsFinite(x)))) return false;
             lock (all)
             {
                 if (all.TryGetValue(key, out var had) && had.At >= r.At) return false;
@@ -194,7 +197,7 @@ namespace AgentPanelService
             foreach (var kv in r.W)
             {
                 if (kv.Value == null || kv.Value.Length < 2 || !Lengths.TryGetValue(kv.Key, out var len)) continue;
-                double left = 1 - kv.Value[0], reset = kv.Value[1];
+                double left = Math.Clamp(1 - kv.Value[0], 0, 1), reset = kv.Value[1];   // more than all used is nothing left
                 if (reset <= now) { left = 1; reset += len * Math.Ceiling((now - reset) / len); }
                 v[kv.Key + ".left"] = left * 100;
                 v[kv.Key + ".time"] = Math.Clamp((reset - now) / len, 0, 1) * 100;
@@ -236,6 +239,7 @@ namespace AgentPanelService
         static Saved data = new Saved();
         static Dictionary<string, Paired> paired = new Dictionary<string, Paired>();
         static Dictionary<string, double> own = new Dictionary<string, double>();
+        static long ownAt = Environment.TickCount64;   // when "own" was made: stands still while a sensor hangs
         static Dictionary<string, string> accounts = new Dictionary<string, string>();
         static string stateFile = "", keyFile = "", pairedFile = "", hubBind = "+", memberKey = "", lastError = "", hubInUse = "";
         static string[] hubs = Array.Empty<string>();
@@ -250,6 +254,7 @@ namespace AgentPanelService
         public static string Id = "", Name = "", Role = "off";
         public static bool On => Role == "hub" || Role == "member";
         static long NowMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        static long OwnAge => Environment.TickCount64 - ownAt;   // ms
 
         static string CleanId(string s)
         {
@@ -317,7 +322,7 @@ namespace AgentPanelService
         {
             var v = new Dictionary<string, double>(readings);
             foreach (var kv in ext) v["ext." + kv.Key] = kv.Value;
-            lock (gate) own = v;
+            lock (gate) { own = v; ownAt = Environment.TickCount64; }
         }
 
         // Readings of a device not heard from for a minute are dropped, all but those that keep their meaning
@@ -335,7 +340,7 @@ namespace AgentPanelService
             string id = source.Substring(7, slash - 7), name = source.Substring(slash + 1);
             lock (gate)
             {
-                if (id == Id) return own.TryGetValue(name, out var o) ? o : (double?)null;
+                if (id == Id || id == "self") return own.TryGetValue(name, out var o) ? o : (double?)null;
                 if (!data.Peers.TryGetValue(id, out var p)) return null;
                 foreach (var kv in Shown(p, NowMs - p.Seen)) if (kv.Key == name) return kv.Value;
             }
@@ -366,7 +371,7 @@ namespace AgentPanelService
             }
             lock (gate)
             {
-                Dev(Id, Name, 0, own);
+                Dev(Id, Name, OwnAge, own);
                 foreach (var kv in data.Peers) { long age = Math.Max(0, NowMs - kv.Value.Seen); Dev(kv.Key, kv.Value.Name, age, Shown(kv.Value, age)); }
             }
             sb.Append("},\"quota\":{");
@@ -423,7 +428,7 @@ namespace AgentPanelService
         {
             var d = new Dictionary<string, double>();
             if (e.ValueKind == JsonValueKind.Object)
-                foreach (var p in e.EnumerateObject().Take(1000)) if (p.Value.ValueKind == JsonValueKind.Number && p.Name.Length <= 64) d[p.Name] = p.Value.GetDouble();
+                foreach (var p in e.EnumerateObject().Take(1000)) if (p.Value.ValueKind == JsonValueKind.Number && p.Name.Length <= 64 && double.IsFinite(p.Value.GetDouble())) d[p.Name] = p.Value.GetDouble();
             return d;
         }
         // { provider: [ [bucket, total, input, output, cache read], ... ] }, buckets from the given one on
@@ -550,7 +555,7 @@ namespace AgentPanelService
             lock (gate)
             {
                 var name = e.GetProperty("name").GetString() ?? id;
-                data.Peers[id] = new Peer { Name = name.Length > 40 ? name.Substring(0, 40) : name, Seen = NowMs, V = ReadValues(e.GetProperty("values")) };
+                data.Peers[id] = new Peer { Name = name.Length > 40 ? name.Substring(0, 40) : name, Seen = NowMs - (e.TryGetProperty("age", out var aged) ? Math.Max(0, aged.GetInt64()) : 0), V = ReadValues(e.GetProperty("values")) };
                 dirty = true;
                 data.Usage.TryGetValue(id, out var had);
                 if (e.TryGetProperty("usage", out var u))
@@ -577,7 +582,7 @@ namespace AgentPanelService
                 {
                     if (had == null || had.Epoch != at.GetProperty("epoch").GetString() || had.Rev != at.GetProperty("rev").GetInt64()) reply["usage_need"] = true;
                 }
-                var devs = new JsonObject { [Id] = new JsonObject { ["name"] = Name, ["age"] = 0, ["values"] = ValuesJson(own) } };
+                var devs = new JsonObject { [Id] = new JsonObject { ["name"] = Name, ["age"] = OwnAge, ["values"] = ValuesJson(own) } };
                 foreach (var kv in data.Peers)
                     if (kv.Key != id) devs[kv.Key] = new JsonObject { ["name"] = kv.Value.Name, ["age"] = Math.Max(0, NowMs - kv.Value.Seen), ["values"] = ValuesJson(kv.Value.V) };
                 reply["devices"] = devs;
@@ -652,7 +657,7 @@ namespace AgentPanelService
             var (buckets, epoch, rev) = Usage.Current();
             var body = new JsonObject { ["v"] = 1, ["name"] = Name, ["quota"] = QuotaJson() };
             string have;
-            lock (gate) { body["values"] = ValuesJson(own); have = data.Usage.TryGetValue(Rest, out var r) ? r.Epoch : ""; }
+            lock (gate) { body["values"] = ValuesJson(own); body["age"] = OwnAge; have = data.Usage.TryGetValue(Rest, out var r) ? r.Epoch : ""; }
             body["have"] = have;
             if (rev != acked)
             {

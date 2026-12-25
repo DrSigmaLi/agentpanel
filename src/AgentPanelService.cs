@@ -14,13 +14,15 @@
 //                     the sources of the configuration's "record", sampled once a minute (see Series)
 // The settings page (served from web\):
 //   GET  /settings            the page
-//   GET  /api/config          the configuration file as it is
-//   POST /api/config          replace it (JSON object; the previous file is kept as <file>.bak)
+//   GET  /api/config          the configuration file, without its comments
+//   POST /api/config          replace it (JSON object; the previous file is kept as <file>.bak), except "paths": the
+//                             folders the service loads its programs from stay as the file has them (see KeepPaths)
 //   POST /api/preview?page=id draw that page from the posted draft configuration: the renderer writes
 //                             preview.png in the log folder (it watches preview.request)
 //   GET  /api/preview.png, /api/preview.stamp   the drawing and its time (ms)
 // Requests that change something must carry "X-AgentPanel: 1" and, when the browser sends an Origin,
 // come from this service's own origin, so another web page cannot post to it from the browser.
+// Every request must name this computer (Host: 127.0.0.1 or localhost, with the port): see OwnName.
 //   GET  /api/screens         the screens as the renderer last saw them (screens.json in the log folder),
 //                             for placing desktop cards: [ { number, name, primary, bounds, work, scale } ]
 // The phone page (served from web\mobile.html), on 127.0.0.1 and, when remote.enabled, on every
@@ -104,6 +106,49 @@ namespace AgentPanelService
         public static string[] StorageIds() =>
             hardware.Where(h => h.HardwareType == HardwareType.Storage).Select(h => h.Identifier.ToString()).ToArray();
 
+        // One external value: a finite number, or it is not taken ("NaN" or "1e999" would make the whole state
+        // unreadable). HWiNFO may write thousands separators ("1,376"); any other single comma is a decimal comma.
+        static readonly System.Text.RegularExpressions.Regex Thousands = new System.Text.RegularExpressions.Regex(@"^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$");
+        static bool ParseExternal(string raw, out double d)
+        {
+            raw = (raw ?? "").Trim();
+            if (Thousands.IsMatch(raw)) raw = raw.Replace(",", "");
+            else if (raw.Count(c => c == ',') == 1 && !raw.Contains('.')) raw = raw.Replace(',', '.');
+            return double.TryParse(raw, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent, Inv, out d) && double.IsFinite(d);
+        }
+
+        // The registry keeps a value after the program that wrote it has stopped. A group ("external.stale":
+        // { "900-965": 600 }) is one source's values: while none of them has changed for so many seconds, or since this
+        // service started, the source counts as stopped and its values are left out.
+        sealed class StaleGroup { public int From, To; public double Seconds; public string Last; public long ChangedAt = -1; }
+        static List<StaleGroup> staleGroups = new List<StaleGroup>();
+        // "<from>-<to>=<seconds>;..."; a part that is not understood is logged and ignored.
+        public static void SetStale(string groups)
+        {
+            var list = new List<StaleGroup>();
+            foreach (var part in (groups ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var kv = part.Split('=');
+                var ends = kv[0].Split('-');
+                if (kv.Length == 2 && ends.Length <= 2 && int.TryParse(ends[0], NumberStyles.None, Inv, out var a) && int.TryParse(ends[ends.Length - 1], NumberStyles.None, Inv, out var b)
+                    && double.TryParse(kv[1], NumberStyles.Float, Inv, out var s) && s > 0) list.Add(new StaleGroup { From = a, To = b, Seconds = s });
+                else Log("external.stale: not understood: " + part);
+            }
+            staleGroups = list;
+        }
+        static void DropStale(SortedDictionary<int, double> ext)
+        {
+            long now = Environment.TickCount64;
+            foreach (var g in staleGroups)
+            {
+                var mine = ext.Where(kv => kv.Key >= g.From && kv.Key <= g.To).ToList();
+                var text = string.Join(";", mine.Select(kv => kv.Key.ToString(Inv) + "=" + kv.Value.ToString("R", Inv)));
+                if (g.Last != null && text != g.Last) g.ChangedAt = now;
+                g.Last = text;
+                if (g.ChangedAt < 0 || now - g.ChangedAt > g.Seconds * 1000) foreach (var kv in mine) ext.Remove(kv.Key);
+            }
+        }
+
         // JSON array of { label, id }, built by the host.
         public static void SetDisks(string json) { disksJson = string.IsNullOrWhiteSpace(json) ? "[]" : json; rebuildCounters = true; }
 
@@ -174,6 +219,10 @@ namespace AgentPanelService
             sb.Append('"');
         }
 
+        // Hardware whose last update failed ("/gpu-nvidia/0/"): its sensors keep their last values, which are left out.
+        static readonly HashSet<string> failing = new HashSet<string>();
+        internal static bool Failing(string sensorId) => failing.Count > 0 && failing.Any(f => sensorId.StartsWith(f, StringComparison.Ordinal));
+
         static void Sample()
         {
             var sw = new Stopwatch();
@@ -184,8 +233,14 @@ namespace AgentPanelService
                 if (h.HardwareType == HardwareType.Storage && !storageDue) continue;
                 sw.Restart();
                 double cpu0 = ThreadCpuMs();
-                h.Update();
-                foreach (var sub in h.SubHardware) sub.Update();
+                var prefix = h.Identifier + "/";
+                try
+                {
+                    h.Update();
+                    foreach (var sub in h.SubHardware) sub.Update();
+                    if (failing.Remove(prefix)) Log("sensor works again: " + h.Name);
+                }
+                catch (Exception ex) { if (failing.Add(prefix)) Log("sensor failed, its values are left out: " + h.Name + ": " + ex.Message); }
                 if (samples < 30)
                 {
                     var k = h.HardwareType.ToString();
@@ -216,7 +271,7 @@ namespace AgentPanelService
             {
                 foreach (var (s, id, _) in sensors)
                 {
-                    if (activity.ContainsKey(id)) continue;
+                    if (activity.ContainsKey(id) || Failing(id)) continue;
                     var v = s.Value;
                     if (!v.HasValue || float.IsNaN(v.Value) || float.IsInfinity(v.Value)) continue;
                     if (!first) sb.Append(','); first = false;
@@ -229,8 +284,7 @@ namespace AgentPanelService
                 Str(sb, kv.Key); sb.Append(':'); Num(sb, kv.Value);
             }
             sb.Append("},\"ext\":{");
-            first = true;
-            var extNow = new Dictionary<string, double>();
+            var ext = new SortedDictionary<int, double>();
             using (var key = extPath.Length > 0 ? extRoot.OpenSubKey(extPath) : null)
             {
                 if (key != null)
@@ -238,14 +292,19 @@ namespace AgentPanelService
                     {
                         if (!name.StartsWith(extPrefix, StringComparison.Ordinal)) continue;
                         var idx = name.Substring(extPrefix.Length);
-                        if (idx.Length == 0 || !idx.All(char.IsDigit)) continue;
-                        // HWiNFO may write a thousands separator ("1,376")
-                        var raw = Convert.ToString(key.GetValue(name), Inv)?.Replace(",", "") ?? "";
-                        if (!double.TryParse(raw, NumberStyles.Float, Inv, out var d)) continue;
-                        extNow[idx] = d;
-                        if (!first) sb.Append(','); first = false;
-                        Str(sb, idx); sb.Append(':'); sb.Append(d.ToString("R", Inv));
+                        if (!int.TryParse(idx, NumberStyles.None, Inv, out var n)) continue;
+                        if (ParseExternal(Convert.ToString(key.GetValue(name), Inv), out var d)) ext[n] = d;
                     }
+            }
+            DropStale(ext);
+            var extNow = new Dictionary<string, double>();
+            first = true;
+            foreach (var kv in ext)
+            {
+                var idx = kv.Key.ToString(Inv);
+                extNow[idx] = kv.Value;
+                if (!first) sb.Append(','); first = false;
+                Str(sb, idx); sb.Append(':'); sb.Append(kv.Value.ToString("R", Inv));
             }
             sb.Append("},\"disks\":").Append(disksJson);
             if (Usage.Enabled || Share.On) sb.Append(",\"usage\":").Append(Usage.Json);
@@ -269,7 +328,7 @@ namespace AgentPanelService
         {
             lock (sensorLock)
                 foreach (var (s, sid, _) in sensors)
-                    if (sid == id) { var v = s.Value; return v.HasValue && !float.IsNaN(v.Value) ? v.Value : (double?)null; }
+                    if (sid == id && !Failing(id)) { var v = s.Value; return v.HasValue && !float.IsNaN(v.Value) ? v.Value : (double?)null; }
             return null;
         }
 
@@ -317,6 +376,15 @@ namespace AgentPanelService
             return string.IsNullOrEmpty(origin) || origin == "http://127.0.0.1:" + servicePort.ToString(Inv);
         }
 
+        // A website can let its own name point to 127.0.0.1; the browser then takes the answers for the website's own and
+        // lets it read them. The name it asks for gives it away.
+        static bool OwnName(HttpListenerRequest q)
+        {
+            var port = servicePort == 80 ? "" : ":" + servicePort.ToString(Inv);
+            var host = q.UserHostName ?? "";
+            return host == "127.0.0.1" + port || host.Equals("localhost" + port, StringComparison.OrdinalIgnoreCase);
+        }
+
         static string Body(HttpListenerRequest q)
         {
             if (q.ContentLength64 > 2_000_000) throw new InvalidDataException("too large");
@@ -332,6 +400,46 @@ namespace AgentPanelService
             if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) throw new InvalidDataException("not a JSON object");
         }
 
+        // The configuration as plain JSON: the file may hold comments and trailing commas, which a browser's JSON.parse
+        // refuses. A file that is no JSON at all goes out as it is, and the settings page shows the error.
+        static byte[] ConfigJson()
+        {
+            var raw = File.ReadAllText(configPath);
+            try
+            {
+                var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+                using var doc = System.Text.Json.JsonDocument.Parse(raw, opts);
+                using var ms = new MemoryStream();
+                using (var w = new System.Text.Json.Utf8JsonWriter(ms)) doc.RootElement.WriteTo(w);
+                return ms.ToArray();
+            }
+            catch (System.Text.Json.JsonException) { return Encoding.UTF8.GetBytes(raw); }
+        }
+
+        // "paths" names the folders this process, which runs as administrator, loads its DLLs from. Any program on the
+        // computer can post a configuration, so the folders are not taken from it: the file keeps the ones it has. The
+        // names of settings are read without regard to case, so every spelling counts.
+        static string KeepPaths(string text)
+        {
+            static bool IsPaths(System.Text.Json.JsonProperty p) => p.Name.Equals("paths", StringComparison.OrdinalIgnoreCase);
+            var opts = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            using var now = System.Text.Json.JsonDocument.Parse(File.ReadAllText(configPath), opts);
+            using var posted = System.Text.Json.JsonDocument.Parse(text, opts);
+            var kept = now.RootElement.EnumerateObject().Where(IsPaths).ToList();
+            if (kept.Count == 0 && !posted.RootElement.EnumerateObject().Any(IsPaths)) return text;
+            using var ms = new MemoryStream();
+            using (var w = new System.Text.Json.Utf8JsonWriter(ms, new System.Text.Json.JsonWriterOptions { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            {
+                w.WriteStartObject();
+                bool done = false;   // where the posted one stands, else at the end
+                void Keep() { if (!done) foreach (var p in kept) p.WriteTo(w); done = true; }
+                foreach (var p in posted.RootElement.EnumerateObject()) if (IsPaths(p)) Keep(); else p.WriteTo(w);
+                Keep();
+                w.WriteEndObject();
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
         static void WriteAtomic(string path, string text)
         {
             var tmp = path + ".tmp";
@@ -345,7 +453,7 @@ namespace AgentPanelService
             var q = ctx.Request;
             string path = q.Url.AbsolutePath;
             bool post = q.HttpMethod == "POST";
-            if (post && !MayChange(q)) { Send(ctx, 403, "text/plain", Encoding.UTF8.GetBytes("forbidden")); return; }
+            if (!OwnName(q) || post && !MayChange(q)) { Send(ctx, 403, "text/plain", Encoding.UTF8.GetBytes("forbidden")); return; }
             switch (path)
             {
                 case "/api/state": Send(ctx, 200, Json, stateJson); break;
@@ -376,11 +484,12 @@ namespace AgentPanelService
                     else Send(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("settings page not installed"));
                     break;
                 case "/api/config":
-                    if (!post) { Send(ctx, 200, Json, File.ReadAllBytes(configPath)); break; }
+                    if (!post) { Send(ctx, 200, Json, ConfigJson()); break; }
                     try
                     {
                         var text = Body(q);
                         CheckConfig(text);
+                        text = KeepPaths(text);
                         File.Copy(configPath, configPath + ".bak", true);
                         WriteAtomic(configPath, text);
                         Log("configuration saved from the settings page");
@@ -605,14 +714,17 @@ namespace AgentPanelService
             Netsh("advfirewall firewall delete rule name=\"" + RuleName + "\"");   // fails harmlessly when there is none
             if (on)
             {
-                var err = Netsh("advfirewall firewall add rule name=\"" + RuleName + "\" dir=in action=allow protocol=TCP localport=" + port.ToString(Inv)
-                                + " profile=private remoteip=localsubnet");
-                if (err != null) throw new InvalidOperationException("firewall rule not added: " + err);
+                // The port comes from the configuration, which any program can post: it is opened only once this page has it,
+                // so that nobody gets the port of another program opened (Remote Desktop, file sharing).
+                if (remoteOn && remotePort != port) { try { remoteListener?.Stop(); remoteListener?.Close(); } catch { } remoteListener = null; remoteOn = false; }
                 if (!remoteOn)
                 {
                     var e = StartRemote(port, LoadKey(Path.Combine(logsDir, "remote_key.txt")));
                     if (e != null) throw new InvalidOperationException("phone page not started: " + e);
                 }
+                var err = Netsh("advfirewall firewall add rule name=\"" + RuleName + "\" dir=in action=allow protocol=TCP localport=" + port.ToString(Inv)
+                                + " profile=private remoteip=localsubnet");
+                if (err != null) throw new InvalidOperationException("firewall rule not added: " + err);
                 Log("phone page turned on from the settings page");
             }
             else
@@ -663,17 +775,37 @@ namespace AgentPanelService
                     HttpListenerContext ctx;
                     try { ctx = listener.GetContext(); }
                     catch (Exception ex) { if (remoteListener == listener) { Log("remote listener stopped: " + ex.Message); remoteOn = false; } return; }
-                    try { HandleRemote(ctx); } catch { try { ctx.Response.Abort(); } catch { } }
+                    Answer(ctx, remoteSlots, HandleRemote);
                 }
             }) { IsBackground = true, Name = "http-remote" }.Start();
             return null;
+        }
+
+        // Requests are answered side by side, a few at a time: one that waits (pairing with a hub that does not answer,
+        // a phone that stopped reading, the firewall) must not keep the renderer from its data. Those that change the
+        // configuration still go one after another.
+        static readonly SemaphoreSlim localSlots = new SemaphoreSlim(16), remoteSlots = new SemaphoreSlim(8);
+        static readonly object changeLock = new object();
+        static void Answer(HttpListenerContext ctx, SemaphoreSlim slots, Action<HttpListenerContext> handle)
+        {
+            slots.Wait();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { handle(ctx); } catch { try { ctx.Response.Abort(); } catch { } }
+                finally { slots.Release(); }
+            });
+        }
+        static void HandleInTurn(HttpListenerContext ctx)
+        {
+            if (ctx.Request.HttpMethod == "POST" && !ctx.Request.Url.AbsolutePath.StartsWith("/api/share", StringComparison.Ordinal)) lock (changeLock) Handle(ctx);
+            else Handle(ctx);
         }
 
         // Start the sampler and the HTTP server; returns at once (both run on background threads).
         public static void Start(int port)
         {
             servicePort = port;
-            Sample();
+            try { Sample(); } catch (Exception ex) { Log("first sample: " + ex.Message); }
             new Thread(() =>
             {
                 var next = DateTime.UtcNow;
@@ -698,7 +830,7 @@ namespace AgentPanelService
                 {
                     HttpListenerContext ctx;
                     try { ctx = listener.GetContext(); } catch (Exception ex) { Log("listener stopped: " + ex.Message); return; }
-                    try { Handle(ctx); } catch { try { ctx.Response.Abort(); } catch { } }
+                    Answer(ctx, localSlots, HandleInTurn);
                 }
             }) { IsBackground = true, Name = "http" }.Start();
         }
@@ -836,26 +968,27 @@ namespace AgentPanelService
             new Thread(() =>
             {
                 if (data.CodexQuota == null) try { CodexQuotaFromTails(); } catch (Exception ex) { Service.LogLine("codex quota: " + ex.Message); }
-                while (true)
-                {
-                    var sw = Stopwatch.StartNew();
-                    try
-                    {
-                        long bytes = ScanAll();
-                        Prune();
-                        if (touched != long.MaxValue) Publish();
-                        if (bytes > 0 || !firstPassDone) Save();
-                        if (!firstPassDone || sw.ElapsedMilliseconds > 5000)
-                            Service.LogLine($"usage scan: {bytes / 1048576.0:F0} MB read in {sw.ElapsedMilliseconds / 1000.0:F1} s, {data.Files.Count} files known");
-                        firstPassDone = true;
-                        Thread.CurrentThread.Priority = ThreadPriority.Normal;
-                        BuildJson();
-                    }
-                    catch (Exception ex) { Service.LogLine("usage scan failed: " + ex.Message); }
-                    Thread.Sleep(60000);
-                }
+                while (true) { ScanOnce(); Thread.Sleep(60000); }
             })   // the first read of a long history steps back for other work; the small reads after it must keep up on a busy machine
             { IsBackground = true, Name = "usage", Priority = data.Files.Count == 0 ? ThreadPriority.BelowNormal : ThreadPriority.Normal }.Start();
+        }
+
+        static void ScanOnce()
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                long bytes = ScanAll();
+                Prune();
+                if (touched != long.MaxValue) Publish();
+                if (bytes > 0 || !firstPassDone) Save();
+                if (!firstPassDone || sw.ElapsedMilliseconds > 5000)
+                    Service.LogLine($"usage scan: {bytes / 1048576.0:F0} MB read in {sw.ElapsedMilliseconds / 1000.0:F1} s, {data.Files.Count} files known");
+                firstPassDone = true;
+                Thread.CurrentThread.Priority = ThreadPriority.Normal;
+                BuildJson();
+            }
+            catch (Exception ex) { Service.LogLine("usage scan failed: " + ex.Message); Rebuild(); }   // "today" must still end at midnight
         }
 
         // The desktop app's session files of the organizations in claude_accounts: cliSessionId -> provider.
@@ -884,13 +1017,17 @@ namespace AgentPanelService
                 }
         }
 
+        // The files under a folder; a subfolder that may not be read is passed over instead of ending the scan.
+        static IEnumerable<string> Files(string root, string pattern, bool deep = true) =>
+            Directory.EnumerateFiles(root, pattern, new EnumerationOptions { RecurseSubdirectories = deep, IgnoreInaccessible = true, AttributesToSkip = 0, MatchType = MatchType.Win32 });
+
         static long ScanAll()
         {
             long bytes = 0;
             ReadClaudeSessions();
             var cut = DateTime.Now.AddDays(-Days - 2);
             if (Directory.Exists(codexRoot))
-                foreach (var f in Directory.EnumerateFiles(codexRoot, "*.jsonl", SearchOption.AllDirectories))
+                foreach (var f in Files(codexRoot, "*.jsonl"))
                 {
                     // sessions\YYYY\MM\DD\rollout-...: a file not seen before is skipped when its day is past
                     if (!data.Files.ContainsKey(f) && PathDate(f) is DateTime d && d < cut) continue;
@@ -898,13 +1035,13 @@ namespace AgentPanelService
                 }
             foreach (var root in claudeRoots)
                 if (Directory.Exists(root))
-                    foreach (var f in Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories))
+                    foreach (var f in Files(root, "*.jsonl"))
                     {
                         if (!data.Files.ContainsKey(f) && File.GetLastWriteTime(f) < cut) continue;
                         bytes += ScanFile(f, false);
                     }
             if (Directory.Exists(agRoot))
-                foreach (var f in Directory.EnumerateFiles(agRoot, "*.db", SearchOption.TopDirectoryOnly))
+                foreach (var f in Files(agRoot, "*.db", false))
                 {
                     var wal = f + "-wal";
                     var mtime = File.GetLastWriteTimeUtc(f);
@@ -1093,7 +1230,7 @@ namespace AgentPanelService
                     filled = rest;
                 }
             }
-            catch (IOException) { }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
             return read;
         }
 
@@ -1138,7 +1275,7 @@ namespace AgentPanelService
         static void CodexQuotaFromTails()
         {
             if (!Directory.Exists(codexRoot)) return;
-            foreach (var f in new DirectoryInfo(codexRoot).EnumerateFiles("*.jsonl", SearchOption.AllDirectories).OrderByDescending(f => f.LastWriteTimeUtc).Take(10))
+            foreach (var f in Files(codexRoot, "*.jsonl").Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTimeUtc).Take(10))
             {
                 using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 var buf = new byte[(int)Math.Min(2 << 20, fs.Length)];
@@ -1209,7 +1346,9 @@ namespace AgentPanelService
             long cut = DateTimeOffset.UtcNow.AddDays(-Days).ToUnixTimeSeconds() / 600;
             foreach (var b in data.Buckets.Values)
                 foreach (var k in b.Keys.Where(k => k < cut).ToList()) b.Remove(k);
-            foreach (var f in data.Files.Keys.Where(f => !File.Exists(f)).ToList()) data.Files.Remove(f);
+            // a folder that is away (a drive not connected) comes back: its files keep their place, or all of it would be counted again
+            var away = claudeRoots.Append(codexRoot).Append(agRoot).Where(r => r.Length > 0 && !Directory.Exists(r)).ToList();
+            foreach (var f in data.Files.Keys.Where(f => !File.Exists(f) && !away.Any(r => f.StartsWith(r, StringComparison.OrdinalIgnoreCase))).ToList()) data.Files.Remove(f);
             if (claudeSeen.Count > 400000) claudeSeen.Clear();
         }
 
@@ -1255,7 +1394,7 @@ namespace AgentPanelService
                 }
                 sb.Append("]}");
             }
-            sb.Append(",\"ready\":").Append(firstPassDone ? "true" : "false").Append('}');
+            sb.Append(first ? "\"ready\":" : ",\"ready\":").Append(firstPassDone ? "true" : "false").Append('}');
             Json = sb.ToString();
           }
         }
@@ -1267,6 +1406,7 @@ namespace AgentPanelService
     public static class Series
     {
         const int Keep = 1440;
+        static int SaveEvery = 5;   // minutes
         static string file;
         static string[] sources = Array.Empty<string>();
         static readonly Dictionary<string, double?[]> data = new Dictionary<string, double?[]>();
@@ -1324,7 +1464,7 @@ namespace AgentPanelService
                     arr[Keep - 1] = v;
                 }
                 lastMinute = nowMin;
-                if (nowMin % 5 == 0) { try { File.WriteAllBytes(file + ".tmp", Build(nowMin)); File.Move(file + ".tmp", file, true); } catch { } }
+                if (nowMin % SaveEvery == 0) { try { File.WriteAllBytes(file + ".tmp", Build(nowMin)); File.Move(file + ".tmp", file, true); } catch { } }
             }
         }
 

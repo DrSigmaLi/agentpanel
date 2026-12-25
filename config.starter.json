@@ -1,0 +1,75 @@
+{
+  // The first configuration install.ps1 gives a new computer. It names no hardware: "device:self/..." is whatever this
+  // computer has. config.example.json shows everything the panel can do, laid out for one particular computer.
+  "language": "auto",
+  // Counts the tokens of Claude Code, Codex and Antigravity, and reads Codex's quota, from the session logs these agents keep on
+  // this computer. The logs hold your conversations: counts, times and the names of the log files are kept, no text. false: the logs are not read
+  "usage": { "enabled": true },
+  "record": [ "quota:codex/five.left" ],
+  "next_page_hotkey": "Ctrl+Alt+0",
+  "pages": [
+    { "id": "agents", "title": "Agents", "hotkey": "Ctrl+Alt+1", "layout": "agents",
+      "agents": [
+        { "name": "Codex", "org": "OpenAI", "left7": "quota:codex/week.left", "week_left": "quota:codex/week.time", "reset7": "quota:codex/week.reset",
+          "left5": "quota:codex/five.left", "window5": "quota:codex/five.time", "reset5": "quota:codex/five.reset",
+          "chart": { "series": "quota:codex/five.left", "usage": "codex" } },
+        { "name": "Claude", "org": "Anthropic", "chart": { "usage": "claude" } },
+        { "name": "Antigravity", "org": "Google", "chart": { "usage": "antigravity" } }
+      ],
+      "footers": [
+        { "from": 0, "to": 0, "usage": "codex" },
+        { "from": 1, "to": 1, "usage": "claude" },
+        { "from": 2, "to": 2, "usage": "antigravity" }
+      ],
+      "devices": [
+        { "name": "This PC", "rings": [
+          { "label": "CPU", "value": "device:self/cpu.load", "unit": "%", "sub": "device:self/cpu.temp", "sub_unit": "°C" },
+          { "label": "GPU", "value": "device:self/gpu.load", "unit": "%", "sub": "device:self/gpu.temp", "sub_unit": "°C" },
+          { "label": "RAM", "value": "device:self/ram.load", "unit": "%", "sub": "device:self/ram.used", "sub_unit": " GB" },
+          { "label": "C:", "value": "device:self/disk.c.used", "unit": "%" } ] }
+      ] },
+    { "id": "hardware", "title": "Hardware", "hotkey": "Ctrl+Alt+2", "layout": "columns" }
+  ],
+  "columns": [
+    {
+      "type": "device", "title": "CPU",
+      "load": "device:self/cpu.load", "temperature": "device:self/cpu.temp", "power": "device:self/cpu.power",
+      "rows": [
+        { "label": "Memory", "source": "device:self/ram.load", "unit": " %" },
+        { "label": "Used", "source": "device:self/ram.used", "unit": " GB", "decimals": 1, "max": 64 },
+        { "label": "Disk C:", "source": "device:self/disk.c.used", "unit": " %" }
+      ]
+    },
+    {
+      "type": "device", "title": "GPU",
+      "load": "device:self/gpu.load", "temperature": "device:self/gpu.temp", "power": "device:self/gpu.power",
+      "rows": [
+        { "label": "VRAM", "source": "device:self/gpu.mem", "unit": " %" },
+        { "label": "Used", "source": "device:self/gpu.mem_used", "unit": " GB", "decimals": 1, "max": 24 },
+        { "label": "Total", "source": "device:self/gpu.mem_total", "unit": " GB", "max": 24 }
+      ]
+    },
+    {
+      "type": "rings", "title": "This PC",
+      "cells": [
+        { "label": "↓ Down", "value": "device:self/net.down", "ring": "device:self/net.down_pct", "decimals": 1, "inner": "Mbps", "label_color": "#6FA8FF" },
+        { "label": "↑ Up", "value": "device:self/net.up", "ring": "device:self/net.up_pct", "decimals": 1, "inner": "Mbps", "label_color": "#FF9F43" },
+        { "label": "Memory", "value": "device:self/ram.load", "unit": "%", "sub": { "source": "device:self/ram.used", "decimals": 1, "unit": " GB used" } },
+        { "label": "C:", "value": "device:self/disk.c.used", "unit": "%" }
+      ]
+    },
+    { "type": "clock_storage" }
+  ],
+  // Cards on an ordinary screen; the tray menu switches them on under "Display mode"
+  "desktop": {
+    "enabled": false, "screen": "primary", "arrange": "group", "group": { "at": "bottom_right", "direction": "vertical" },
+    "cards": [
+      { "type": "clock" },
+      { "type": "rings", "title": "This PC", "items": [
+        { "label": "CPU", "value": "device:self/cpu.load", "unit": "%", "sub": "device:self/cpu.temp" },
+        { "label": "GPU", "value": "device:self/gpu.load", "unit": "%", "sub": "device:self/gpu.temp" },
+        { "label": "RAM", "value": "device:self/ram.load", "unit": "%" },
+        { "label": "C:", "value": "device:self/disk.c.used", "unit": "%" } ] }
+    ]
+  }
+}
