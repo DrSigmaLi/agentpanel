@@ -1,131 +1,103 @@
 # Agent Panel
 
-[English](README.md)
+**编程 agent 和电脑的状态，抬眼就能看到：Claude Code、Codex、Antigravity 的 token 和额度，旁边是温度、负载、网速和硬盘。可以放在一块条形小屏上、桌面一角，或者手机上。**
 
-Agent Panel 是给 Windows 上 1920×480 条形副屏用的状态面板。面板上显示这些内容：
+用于 Windows。不用账号，没有遥测，数字只留在你自己的电脑上。
 
-- [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) 读到的硬件传感器；
-- 日期和时间；
-- 各块硬盘；
-- 你自己的脚本写出来的任何数字，比如编程 agent 的额度、另一台机器的负载。
-
-画面用 [SkiaSharp](https://github.com/mono/SkiaSharp) 原生绘制。托盘图标会显示面板是否正常运行。
+[English](README.md) · [使用说明](docs/GUIDE.zh-CN.md) · [更新记录（英文）](CHANGELOG.md)
 
 ![Agent Panel：小屏上用快捷键切换的三个页面、手机上的同一组页面、浮在任意桌面上的可点穿卡片](docs/overview.png)
 
-*图由面板自己用演示数据绘制，名称和数字都是虚构的。壁纸是 Steam 创意工坊的 Wallpaper Engine 场景
-[cyberpunk edgerunners](https://steamcommunity.com/sharedfiles/filedetails/?id=2885492021)；《赛博朋克：边缘行者》及其角色归
-CD PROJEKT RED 和 Trigger 所有，不在本项目的许可证范围内。*
+*图由面板自己用演示数据绘制，名称和数字都是虚构的；能统计 token 的 agent 是上面写的三个。壁纸是 Steam 创意工坊的 Wallpaper Engine 场景 [cyberpunk edgerunners](https://steamcommunity.com/sharedfiles/filedetails/?id=2885492021)；《赛博朋克：边缘行者》及其角色归 CD PROJEKT RED 和 Trigger 所有，不在本项目的许可证范围内。*
 
-- **占用低。** 整个面板连同传感器读取，大约占一个 CPU 核心的 10–13%，内存不到 250 MB。风扇每秒重画 30 次，其余内容每秒重画 10 次。硬盘的 SMART 数据每 30 秒读一次，读写活动则来自 Windows 的性能计数器。
-- **不用编译环境。** 三个 C# 文件在第一次启动时由 PowerShell 的 `Add-Type` 编译并缓存，所以不需要 .NET SDK。
-- **布局写在 JSON 里。** 有哪些列、圈和条，各接哪个传感器，都在一个配置文件里设置。
-- **自己照看自己。** 托盘程序负责把渲染器一直放在条形屏上。Windows 调整显示器排列时，面板跟着屏幕走；屏幕没了就自动隐藏。
+## 哪些自己就有，哪些要另外准备
 
-## 需要
+| | |
+|---|---|
+| **自己就有** | Claude Code、Codex、Antigravity 的 token 数，来自它们留在本机的日志，还有同一份日志里的 Codex 额度；负载、内存、网速、硬盘和 NVIDIA 显卡 |
+| **要装 [PawnIO](https://pawnio.eu/) 驱动** | 处理器的温度、功耗和频率 |
+| **要你自己写个小脚本** | Claude 和 Antigravity 的额度，以及任何你想看的数字。[能写注册表的程序](docs/GUIDE.zh-CN.md#外部值)都可以往面板上放数字 |
 
-- Windows 10 或 11，并且桌面里有一块 1920×480 的屏幕。面板按尺寸找这块屏幕。字体用的是 Windows 11 自带的 Segoe UI Variable Display。
-- [PowerShell 7](https://github.com/PowerShell/PowerShell)（在 7.6 上测试过）。
-- 安装时需要一次管理员权限。之后数据服务每次登录都以管理员权限运行，因为读 CPU 和内存温度、硬盘 SMART 都需要它。
+## 开始
 
-## 安装
-
-在管理员权限的 PowerShell 7 里，进入克隆下来的文件夹：
+用**管理员权限**打开 PowerShell 7：
 
 ```powershell
-./get_dependencies.ps1   # 从 nuget.org 下载 LibreHardwareMonitorLib 和 SkiaSharp
-./install.ps1            # 如果还没有配置文件，就把 config.example.json 复制到 ~/.config/agentpanel/config.json，
-                         # 然后注册并启动两个计划任务
+git clone https://github.com/DrSigmaLi/agentpanel; cd agentpanel
+./get_dependencies.ps1      # 从 nuget.org 下载三个库
+./install.ps1               # 启动面板，以后每次登录自动启动
 ```
 
-几秒后面板就会出现。
+有 1920×480 的屏幕时，半分钟内就会显示。**没有这种屏幕？** 主屏一角会出现卡片；想换地方，就右键单击托盘图标（可能收在 `^` 里），在 **显示方式** 里选。想去掉时运行 `./uninstall.ps1`。
 
-要让面板适合你的机器，编辑 `~/.config/agentpanel/config.json`，然后在托盘菜单里点“重启渲染器”。改了 `port`、`paths`、`sensors`、`external` 或 `disks` 的话，要点“重启数据服务”才生效。
+第一页是你的 agent，第二页是你的电脑，用 `Ctrl+Alt+0` 或托盘菜单切换。不想让它读 agent 的日志，就左键单击托盘图标打开设置，在齿轮里关掉 **扫描 token 用量**，再从托盘菜单重新启动数据服务。
 
-查自己硬件的传感器 id：在服务运行时打开 <http://127.0.0.1:8830/api/sensors>，或者运行：
+[先看到什么，缺了东西怎么办](docs/GUIDE.zh-CN.md#安装)
 
-```powershell
-Invoke-RestMethod http://127.0.0.1:8830/api/sensors | Format-Table id, hardware, name, type, value
-```
+## 为什么用它
 
-卸载：在管理员权限下运行 `./uninstall.ps1`。它会停掉面板、删除两个计划任务，但不删除任何文件。
+### 撞上限额之前就看到
 
-## 桌面模式
+![1920×480 条形屏上的 agents 页面：两个 Claude 登录、Codex 和 Antigravity，各有 5 小时和 7 天的额度条、24 小时 token 曲线和合计，右边是两台电脑的负载](docs/pictures/agents-zh.png)
 
-在任意一块普通屏幕（默认主屏）上显示小卡片，每张卡片的内容和 `corners` 页面的一个角落区域一样：额度圆环、设备圆环或时钟。卡片带深色圆角底板，始终在其他窗口上方；鼠标点击会穿透到下面的窗口，鼠标移上去时卡片会几乎完全变透明，方便看清下面的内容。卡片会避开任务栏，按屏幕缩放比例放大（150% 时放大 1.5 倍），前台有全屏窗口（游戏、视频）时自动隐藏。卡片右上角出现红点表示数据已经过时。没有条形副屏时，只会绘制这些卡片。
+每个额度窗口是一根会变短的条：有颜色的部分是还剩多少额度，白线是还剩多少时间。颜色超过白线，可以继续用；落在白线后面，就该慢一点。同一个工具有几个登录时，各有自己的卡片。
 
-有三种摆放方式（`arrange`）：
+### 整台电脑一眼看完
 
-- **分散到各角**（`corners`）：每张卡片放在自己的角；同一个角有几张卡片时依次叠放。
-- **集中一处**（`group`）：所有卡片集中在一个位置（四个角、四条边的中点或正中），可以竖排或横排。
-- **自由摆放**（`free`）：每张卡片放在任意位置。位置按最近的角或边记录，换分辨率后相对位置不变。
+![硬件页面：agents、服务器、处理器、显卡、这台电脑、时钟和四块硬盘](docs/pictures/hardware-zh.png)
 
-最方便的做法是打开设置页的 **桌面** 标签：选好屏幕和摆放方式，然后在按比例画出的屏幕上直接拖动卡片。分散到各角时，卡片会落到最近的角；集中一处时，拖动任意一张卡片就能移动整组；自由摆放时，卡片停在放下的位置，靠近边缘会自动吸附。从其他方式切换到自由摆放时，卡片会保持在原位。点 **应用到桌面** 保存，几秒内卡片就会移到新位置。
+传感器数据来自 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)；装了 HWiNFO 的话，主板风扇从它那里读。另一台电脑也可以把负载送过来。
 
-卡片显示在哪块屏幕、或者不显示，在托盘菜单的 **显示方式** 里选；快捷键可以临时隐藏或重新显示卡片。顶部两个角会压住最大化窗口的标题栏，一般用底部更合适。配置项见英文 README 的 Desktop mode 一节。
+### 放在你会看的地方
 
-## 手机网页
+![普通桌面一角的卡片，和手机上的同一组页面](docs/pictures/anywhere-zh.png)
 
-没有条形副屏时，同一个局域网里的手机或平板都可以用浏览器显示面板的各个页面，页面会按设备屏幕重新排版，每 2 秒刷新一次。左右滑动或点上方的标签切换页面，点时钟进入全屏。
+不一定要有条形屏。**桌面卡片** 浮在一角，点击会穿过去，鼠标移上去就变淡。**手机网页** 扫一下二维码，同一网络里的手机和平板都能打开。在条形屏上，还有一页会把壁纸让出来：
 
-1. 在托盘菜单里选 **显示方式 → 手机 / 平板…**（也就是设置窗口的 **手机** 标签），打开开关。数据服务会保存 `remote.enabled`，开始监听 8831 端口，并添加一条入站防火墙规则 **Agent Panel phone page**：只放行这个 TCP 端口，只在“专用”网络下生效，只接受本地子网的连接。数据服务本身是管理员权限，所以不会弹 UAC。关掉开关会把监听和规则一起关掉。
-2. 用手机相机扫描标签页上的二维码。设备会记住访问密钥，以后只用地址就能打开。如果 Windows 把当前网络设成了“公用”，标签页会提示，因为那种网络下端口不开放。
+![壁纸页面：画面四角放着时钟和小圆环](docs/pictures/wallpaper-zh.png)
 
-`remote.pages` 是要显示的页面 id，按顺序排列；留空就显示所有启用的页面。
+## 点一点就能设置
 
-设备只能读取页面和数据，不能修改任何东西。每次读取数据都要带访问密钥，密钥保存在日志目录的 `remote_key.txt` 里；删掉这个文件再重启服务就会换一个新密钥。设置页、配置文件和所有修改请求仍然只在 `127.0.0.1` 上。数据走明文 HTTP，同一网络里的其他人能看到传输中的数值，所以只在可信的网络里用。
+在实时预览里点一块区域，选它显示什么，然后应用。
 
-保持屏幕常亮：浏览器只在 HTTPS 下允许网页这样做，所以请把设备的自动锁屏设为“永不”，或者用 kiosk 浏览器打开（Android 上可以用 FreeKiosk、Fully Kiosk Browser）。
+![设置页：硬件页面的预览里选中了一栏，右边是这一栏显示的数据](docs/pictures/settings-zh.png)
 
-## 托盘图标
+## 全部功能
 
-Windows 11 会把新的托盘图标先放进隐藏区（任务栏右下角的 `^`）。想让它一直显示在任务栏上，打开“设置 → 个性化 → 任务栏 → 其他系统托盘图标”。
+**显示**
+- agents 页面、分栏页面、只用四角的页面，用快捷键或托盘菜单切换
+- 5 小时和 7 天的额度窗口，单独限额的第三根条，24 小时曲线，今天、7 天和 30 天的 token
+- 处理器、显卡、内存、网速、风扇；每块硬盘的空间、温度和读写
+- 中文和英文
 
-图标里圆点的颜色表示状态：
+**位置**
+- 1920×480 的屏幕，其他屏幕按比例缩放
+- 桌面卡片：放在各角、集中一处，或自由摆放；游戏或视频全屏时自动隐藏
+- 手机和平板，需要密钥，只限本地网络
 
-- 绿：正常。
-- 橙：渲染器正在启动，或者数据服务没有提权（没有温度）。
-- 红：数据服务 5 秒没有响应。
-- 灰：已暂停。
+**运行**
+- 带实时预览的设置窗口；所有设置也就是一个 JSON 文件
+- 几台电脑可以通过其中一台共享数字，用一次性配对码连接
+- 托盘图标告诉你是否一切正常，停掉的部分会自动重启
+- 不用编译环境，也不用 .NET SDK：PowerShell 在第一次启动时编译
 
-左键单击图标会打开设置窗口。设置窗口是独立窗口（使用 Windows 11 自带的 WebView2），同一时间只开一个，下次打开时会恢复上次的大小和位置。右键菜单按常用程度排列：
+每个选项见[使用说明](docs/GUIDE.zh-CN.md)。
 
-- 第一行：当前状态，用文字说明图标上那个点的颜色
-- 打开设置
-- 页面 ▸：有多个页面时才有这一项；打勾的是正在显示的页面
-- 显示方式 ▸：选择面板显示在哪里，下面三组可以同时开
-  - 全屏面板：选一块屏幕，或者“不显示”。1920×480 的屏刚好铺满；其他屏幕会等比缩放后居中，四周留黑边
-  - 桌面卡片：选一块屏幕，或者“不显示”
-  - 其他设备：手机 / 平板…，打开设置窗口的手机标签，里面有开关和二维码
-- 暂停显示 / 恢复显示
-- 故障排除 ▸：重新启动面板、重新启动数据服务（会弹 UAC）、保存当前画面、打开日志文件夹
-- 退出 Agent Panel：下次登录会再启动
+## 使用前要知道
 
-**语言。** 面板自己写的文字都有中文和英文两种，包括托盘菜单、设置窗口、面板和桌面卡片、手机网页，日期格式也跟着语言变（“周五 · 12月18日” / “Friday · 18 Dec”）。配置项 `"language"` 默认是 `"auto"`，跟随 Windows 的显示语言；在手机或平板上则跟随设备自己的语言。设成 `"zh-CN"` 或 `"en"` 就固定用这种语言。在设置里（齿轮 → 语言）或直接在配置文件里改了语言，会立刻生效：菜单马上重建，面板几秒内重启。你在配置里写的标题和名称会按原样显示，不会翻译。
+- **只支持 Windows**，需要 PowerShell 7。数据服务以管理员权限运行，因为读传感器必须这样。
+- **它会占一点资源。** 在一台电脑上测得：全屏页面约占一个处理器核心的 17%，壁纸页面约 3%，内存约 400 MB（[怎么测的](docs/GUIDE.zh-CN.md#占用)）。
+- **它查不了 Claude 和 Antigravity 的额度。** 它不会登录任何账号。
+- Antigravity 没有公开它的文件格式，更新之后 token 统计可能失效。
+- 还很早期：0.3 版，为一张桌子做的，也在那里使用。没有在 Windows 10 上试过。
 
-## 配置
+## 隐私
 
-所有配置项、列的类型和每个字段，见英文 README 的 [Configuration](README.md#configuration) 一节。这里只列要点：
+agent 的日志里有你的对话。Agent Panel 读它们只为数 token，在这台电脑上只保存数量、时间，以及日志文件的名称和所在文件夹，不保存对话文字。它不向互联网发送任何东西，只有 `get_dependencies.ps1` 会联网。在你打开手机网页或共享之前，数据服务只回答这台电脑。[详细说明](docs/GUIDE.zh-CN.md#隐私和联网)。
 
-![config.example.json 的列式页面](docs/screenshot.png)
+## 更新和问题
 
-- **数字从哪里来。** 每个数字都要写明来源。`"lhm:<id>"` 是 LibreHardwareMonitor 的一个传感器；`"ext:<n>"` 是一个外部值，从注册表读取。
-- **三种列。**
-  - `rings`：最多四个圈，排成 2×2，下面还能放两条进度条。
-  - `device`：CPU 或 GPU 卡片。有一个负载圈，圈里显示温度，下面是功耗；旁边三行带进度条的数值；底部是温度曲线；还有风扇。
-  - `clock_storage`：日期和时间，下面每块硬盘一行。
-- **列的位置。** 没写 `x` 的列会在屏幕上平均分布。
+改了什么见[更新记录](CHANGELOG.md)。
+缺了什么、哪里坏了？[提一个 issue](https://github.com/DrSigmaLi/agentpanel/issues)。
 
-## 外部值
-
-任何能写注册表的东西，都能往面板上放数字。按默认设置，外部值 `n` 就是 `HKCU\SOFTWARE\HWiNFO64\VSB\ValueRaw<n>`。
-
-这个位置正是 [HWiNFO](https://www.hwinfo.com/) 的 Gadget 输出写入的地方，所以 LibreHardwareMonitor 读不到的主板风扇，可以从 HWiNFO 拿。你自己的脚本请用 HWiNFO 不用的编号：
-
-```powershell
-Set-ItemProperty 'HKCU:\SOFTWARE\HWiNFO64\VSB' -Name ValueRaw900 -Value '184.2'
-```
-
-## 许可
-
-本项目使用 MIT 许可，见 [LICENSE](LICENSE)。`get_dependencies.ps1` 会从 nuget.org 下载 LibreHardwareMonitorLib（MPL-2.0）和 SkiaSharp（MIT）；这两个库都不包含在本仓库里。
+MIT 许可。下载的库各有自己的许可：LibreHardwareMonitorLib（MPL-2.0）、SkiaSharp（MIT）、WebView2（微软）。Agent Panel 与 Anthropic、OpenAI、Google 没有关系。

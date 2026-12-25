@@ -12,7 +12,7 @@
 
   Each package is read in memory from https://api.nuget.org/v3-flatcontainer/ and only its DLLs are
   written; nothing else is unpacked. Packages named System.* and Microsoft.* are skipped: PowerShell's
-  .NET runtime provides them. Stop Agent Panel first if it is running (uninstall.ps1, or Exit in the
+  .NET runtime provides them. Stop Agent Panel first if it is running (uninstall.ps1, or Quit Agent Panel in the
   tray menu and stop the service task): Windows keeps loaded DLLs locked.
 #>
 param(

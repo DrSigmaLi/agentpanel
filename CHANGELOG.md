@@ -1,7 +1,40 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-25
 
+- **Old values are not shown as current.** The renderer, the tray and the phone page now look at the time of the data, not
+  only at whether the service answers: when a sensor hangs, the page says "no data" after 5 s and drops the values after a
+  minute. Corner pages carry the mark too. `external.stale` does the same for external values whose source has stopped, and
+  a device whose sensor hangs is shown as offline on the others.
+- **One bad source no longer takes the rest along.** A failing sensor, an external value such as `NaN`, an unreadable log
+  folder, a storage service that does not answer, a hub that does not answer while pairing, a reset time in milliseconds:
+  each is left out, and everything else goes on. `12,5` is read as 12.5, no longer as 125.
+- **The phone's hardware page works again** (broken since 0.2.0).
+- **`config.starter.json`**, copied by `install.ps1` on a new computer, names no hardware; `device:self/...` is this computer.
+- **The settings open with a configuration that has comments**, as `config.starter.json` does.
+- **The settings of a new computer** no longer show a change to apply before anything was changed.
+- **Paired devices that count no tokens** no longer spoil the data of every page.
+- **`config.example.json` is the layout of the pictures**: an agents page, the hardware page, the wallpaper page and desktop cards.
+  It names readings of this computer (`device:self/...`) wherever there is one. A state file's `from_now` gives reset times in
+  seconds from now.
+- **A new computer shows something at once.** Without a bar screen, cards appear in the corner of the main screen; the first page shows
+  your agents, for which `usage.enabled` is now on in the first configuration (it was off). An existing configuration is not changed.
+- **The age of a quota.** A card can name the time its quota was last read (`read_at`); past `read_max_minutes` (15) an amber line says how
+  long ago that was.
+- **The phone page** opens its port in the firewall only after it has got the port, so a port that another program uses is never opened.
+- **README** shows what the panel is for; every option moved to [docs/GUIDE.md](docs/GUIDE.md).
+- **A number too large for a computer from a paired device** (`1e999`) no longer empties every page, and more than all used is
+  shown as 0% left, not as -4%.
+- **A log folder that is away for a while**, on a drive that was not connected for example, is no longer counted again when it is back.
+- **The data service answers only requests that name this computer** (127.0.0.1 or localhost), so a website cannot read it by
+  letting its own name point here; and a saved configuration never changes `paths`, the folders the service loads its programs from.
+- **Tests** for these cases, for token counts, quotas, devices, the settings and the drawing: `tests/run.ps1`.
+- **Several devices.** With `share` on, the data services of several machines exchange their data through one of them, the
+  hub: token usage is summed, each account's newest quota record wins, and every device's hardware can be shown on any
+  panel. Devices are paired with a one-time code (`share.ps1`). `install.ps1 -ServiceOnly` sets up a device without a panel.
+- **New sources.** `device:<id>/<reading>` names hardware readings without sensor ids, on this device too, and
+  `quota:codex/...` is the Codex quota, read by the service itself from the session logs.
+- `install.ps1` works in an ssh session (it took the workgroup for the user's domain) and stops when a task cannot be registered.
 - **README overview picture** (`docs/overview.png`): the bar screen's pages, the phone page and desktop mode in one
   picture, drawn by the panel from demo data.
 - **`-Png` for pictures.** A state file's `series` stands in for `/api/series`, so a page's charts draw without the

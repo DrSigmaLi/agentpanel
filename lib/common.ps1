@@ -19,12 +19,17 @@ $script:PanelDefaults = @{
     record    = @()
     tasks     = @{ service = 'Agent Panel service'; display = 'Agent Panel display' }
     sensors   = @{ skip_hardware = @(); storage_seconds = 30 }
-    external  = @{ registry_key = 'HKCU\SOFTWARE\HWiNFO64\VSB'; value_prefix = 'ValueRaw' }
+    # stale: values of one source, and the seconds without a change after which it counts as stopped: @{ '900-965' = 600 }
+    external  = @{ registry_key = 'HKCU\SOFTWARE\HWiNFO64\VSB'; value_prefix = 'ValueRaw'; stale = @{} }
     disks     = @{ min_size_gb = 100; labels = @{} }
     # The phone page on the local network (off unless enabled): http://<this PC>:<port>/m. Every data
     # request must carry the access key, kept in <paths.logs>\remote_key.txt, made on first start.
     # pages: the page ids it shows, in order (empty = every enabled page).
     remote    = @{ enabled = $false; port = 8831; pages = @() }
+    # Several devices, one set of data (off by default). role: "off", "member" (pushes to the hub) or "hub"
+    # (listens on port; listen "+" is every address of this PC). hub: the hub's address, or several tried in order. accounts: { "codex": "work" } names an
+    # account other than the main one. Pair a member with share.ps1.
+    share     = @{ role = 'off'; device = ''; name = ''; hub = @(); listen = '+'; port = 8832; accounts = @{} }
 }
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -35,6 +40,26 @@ function Resolve-PanelConfigPath([string] $Path) {
     $user = Join-Path $HOME '.config\agentpanel\config.json'
     if (Test-Path -LiteralPath $user) { return $user }
     Join-Path $script:RepoRoot 'config.example.json'
+}
+
+# Is a 1920x480 screen connected? Asked in real pixels: Windows gives a program that ignores scaling other sizes.
+function Test-BarScreen {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -Namespace AgentPanelInstall -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);'
+    $before = [AgentPanelInstall.Dpi]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
+    try { [bool]([System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.Bounds.Width -eq 1920 -and $_.Bounds.Height -eq 480 }) }
+    finally { $null = [AgentPanelInstall.Dpi]::SetThreadDpiAwarenessContext($before) }
+}
+
+# PawnIO, the driver LibreHardwareMonitor reads the processor through.
+function Test-PawnIO { Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO' }
+
+# A new user's configuration. Without a bar screen the desktop cards are on: otherwise nothing at all would show.
+function New-PanelConfig([string] $Starter, [string] $To, [bool] $BarScreen) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $To) | Out-Null
+    $text = Get-Content -LiteralPath $Starter -Raw -Encoding utf8
+    if (-not $BarScreen) { $text = $text.Replace('"enabled": false, "screen": "primary"', '"enabled": true, "screen": "primary"') }
+    [IO.File]::WriteAllText($To, $text)
 }
 
 function Merge-PanelConfig($base, $over) {
@@ -91,12 +116,12 @@ function Resolve-PanelReferences([string[]] $Refs) {
     }
 }
 
-# Compile a C# file once per content and PowerShell version, and load it. Compiled to a temporary name
+# Compile C# files (into one assembly) once per content and PowerShell version, and load it. Compiled to a temporary name
 # first: a failed compile leaves an empty file, which must not become the cache. If another process
 # compiled the same source meanwhile, its file is kept.
-function Import-PanelCompiled([string] $Source, [string] $Name, [string[]] $Refs, [string] $BuildDir) {
+function Import-PanelCompiled([string[]] $Source, [string] $Name, [string[]] $Refs, [string] $BuildDir) {
     New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
-    $bytes = [IO.File]::ReadAllBytes($Source) + [Text.Encoding]::UTF8.GetBytes($PSVersionTable.PSVersion.ToString())
+    $bytes = [byte[]]@($Source | ForEach-Object { [IO.File]::ReadAllBytes($_) }) + [Text.Encoding]::UTF8.GetBytes($PSVersionTable.PSVersion.ToString())
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0, 12)
     $dll = Join-Path $BuildDir "${Name}_$hash.dll"
     if (-not (Test-Path -LiteralPath $dll)) {
