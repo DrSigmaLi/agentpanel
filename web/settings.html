@@ -1014,6 +1014,7 @@ async function load() {
   try {
     const text = await (await api('/api/config')).text();
     cfg = JSON.parse(text);
+    pages();   // a configuration without pages gets its one page here, before it is remembered: it is no change of the user
     original = JSON.stringify(cfg);
   } catch (e) { $('main').innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
   T = resolveLang(cfg.language) === 'en' ? EN : ZH;

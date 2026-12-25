@@ -11,7 +11,8 @@
   apart if they exit with an error. Task names come from the configuration ("tasks"). Running it again
   replaces the tasks, so run it again after moving the folder or the configuration file.
 
-  With no -Config and no ~\.config\agentpanel\config.json yet, config.example.json is copied there first.
+  With no -Config and no ~\.config\agentpanel\config.json yet, config.starter.json is copied there first: a layout that
+  names no hardware, so it fits any computer. When no 1920x480 screen is connected, its desktop cards are switched on.
   The dependencies (LibreHardwareMonitor, SkiaSharp) must be in place: get_dependencies.ps1.
 
   With remote.enabled it also adds an inbound firewall rule, "Agent Panel phone page", for remote.port
@@ -36,9 +37,10 @@ if (-not $admin) { throw 'Run install.ps1 from an elevated PowerShell (Run as ad
 if (-not $Config) {
     $Config = Join-Path $HOME '.config\agentpanel\config.json'
     if (-not (Test-Path -LiteralPath $Config)) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $Config) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'config.example.json') -Destination $Config
-        Write-Host "created $Config from config.example.json: edit its columns for this machine"
+        $bar = Test-BarScreen
+        New-PanelConfig (Join-Path $PSScriptRoot 'config.starter.json') $Config $bar
+        Write-Host "created $Config from config.starter.json; config.example.json shows what else the panel can do"
+        if (-not $bar) { Write-Host 'no 1920x480 screen found: the panel shows as cards in the corner of your main screen. Tray icon, Display mode: other places' }
     }
 }
 $cfg = Get-PanelConfig $Config
@@ -89,4 +91,5 @@ if ($cfg.share.role -eq 'hub') {
 }
 Start-ScheduledTask -TaskName $cfg.tasks.service
 if (-not $ServiceOnly) { Start-ScheduledTask -TaskName $cfg.tasks.display }
+if (-not (Test-PawnIO)) { Write-Host 'PawnIO is not installed: the processor''s temperature, power and clock will be missing. Get it from https://pawnio.eu/, then restart the data service' }
 Write-Host "started. Config: $($cfg.file); logs: $($cfg.paths.logs)"

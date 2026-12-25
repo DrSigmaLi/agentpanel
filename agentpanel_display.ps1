@@ -6,8 +6,8 @@
 .DESCRIPTION
   (no switch)    run the renderer window in this process until it is closed
   -Png <path>    draw one frame to a PNG, no window: from the running service, or with -State from a
-                 state file (examples\demo_state.json draws the screenshot in the README; its "series"
-                 stands in for /api/series). -Page <id> picks the page; a "corners" page is drawn over a
+                 state file (examples\demo_state.json draws the pictures of config.example.json; its
+                 "series" stands in for /api/series). -Page <id> picks the page; a "corners" page is drawn over a
                  neutral stand-in for the wallpaper, or with -Transparent over nothing, for compositing
   -Watch         run the controller: the tray icon and menu, and the watcher that starts the renderer
                  (this script with no switch, in a child process) once the data service answers and
@@ -53,7 +53,7 @@ if ($Watch) {
               'System.ComponentModel.Primitives', 'System.Net.Http', 'System.Net.Primitives', 'System.Management',
               'System.Text.Json', 'System.Memory', 'System.Collections', 'System.Linq', 'System.Runtime.InteropServices', 'System.Threading',
               'System.Threading.Thread', 'System.Threading.Tasks', 'System.Diagnostics.Process', 'System.Private.CoreLib',
-              'Microsoft.Win32.Registry', 'System.Text.Encodings.Web')
+              'Microsoft.Win32.Registry', 'System.Text.Encodings.Web', 'System.Text.RegularExpressions')
     try {
         $null = Import-PanelCompiled (Join-Path $PSScriptRoot 'src\AgentPanelControl.cs') 'AgentPanelControl' $refs $cfg.paths.build
     } catch {

@@ -84,6 +84,7 @@ namespace AgentPanel
         public Dictionary<string, double> Ext = new Dictionary<string, double>();
         public List<(string label, string id)> Disks = new List<(string, string)>();
         public bool Elevated = true;
+        public double T;   // when the service made it, Unix ms
         // "usage": numbers as "claude.today" (source "usage:claude.today"), and each provider's rate24h
         public Dictionary<string, double> Usage = new Dictionary<string, double>();
         public Dictionary<string, double[]> UsageRate = new Dictionary<string, double[]>();
@@ -93,6 +94,8 @@ namespace AgentPanel
         public static State Parse(JsonElement r)
         {
             var s = new State();
+            if (r.TryGetProperty("t", out var t) && t.ValueKind == JsonValueKind.Number) s.T = t.GetDouble();
+            var self = r.TryGetProperty("device", out var me) && me.ValueKind == JsonValueKind.String ? me.GetString() : null;   // also "device:self/..."
             if (r.TryGetProperty("lhm", out var l) && l.ValueKind == JsonValueKind.Object)
                 foreach (var p in l.EnumerateObject()) if (p.Value.ValueKind == JsonValueKind.Number) s.Lhm[p.Name] = p.Value.GetDouble();
             if (r.TryGetProperty("ext", out var v) && v.ValueKind == JsonValueKind.Object)
@@ -117,9 +120,14 @@ namespace AgentPanel
                 foreach (var dev in dv.EnumerateObject())
                 {
                     if (dev.Value.ValueKind != JsonValueKind.Object) continue;
-                    foreach (var f in dev.Value.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) s.Shared["device:" + dev.Name + "/" + f.Name] = f.Value.GetDouble();
+                    void Put(string name, double value)
+                    {
+                        s.Shared["device:" + dev.Name + "/" + name] = value;
+                        if (dev.Name == self) s.Shared["device:self/" + name] = value;
+                    }
+                    foreach (var f in dev.Value.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) Put(f.Name, f.Value.GetDouble());
                     if (dev.Value.TryGetProperty("v", out var vals) && vals.ValueKind == JsonValueKind.Object)
-                        foreach (var f in vals.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) s.Shared["device:" + dev.Name + "/" + f.Name] = f.Value.GetDouble();
+                        foreach (var f in vals.EnumerateObject()) if (f.Value.ValueKind == JsonValueKind.Number) Put(f.Name, f.Value.GetDouble());
                 }
             if (r.TryGetProperty("quota", out var qt) && qt.ValueKind == JsonValueKind.Object)
                 foreach (var k in qt.EnumerateObject())
@@ -639,8 +647,17 @@ namespace AgentPanel
         // No proxy: the service is on 127.0.0.1, and the system proxy's auto-detection can stall a first request.
         readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(2) };
         public volatile State Current;
-        public DateTime LastOk = DateTime.MinValue;
         public bool Fixed;
+        // How old the data is. An answer alone does not make it new: when a sensor hangs, the service goes on answering
+        // with its last state, whose time then stands still. Counted in ticks, so setting the clock changes nothing.
+        double lastT = double.NaN;
+        long newAt = -1;
+        public double Age { get { long at = Interlocked.Read(ref newAt); return Fixed ? 0 : at < 0 ? double.MaxValue : (Environment.TickCount64 - at) / 1000.0; } }
+        public bool Stale => Age > 5;
+        // After this long without new data the last values are not drawn any more, not even as stale.
+        public static double ForgetSeconds = 60;
+        public bool Forgotten => Age > ForgetSeconds;
+        public State Shown => Forgotten ? new State() : Current ?? new State();
         public readonly Dictionary<string, List<double>> History = new Dictionary<string, List<double>>();
         public readonly object Lock = new object();
         const int HistMax = 200;
@@ -661,7 +678,8 @@ namespace AgentPanel
                 lock (Lock)
                 {
                     Current = s;
-                    LastOk = DateTime.UtcNow;
+                    if (s.T == lastT) return true;   // answered, with the state it had before
+                    lastT = s.T; Interlocked.Exchange(ref newAt, Environment.TickCount64);
                     foreach (var kv in History)
                     {
                         var v = s.Get(kv.Key);
@@ -674,15 +692,25 @@ namespace AgentPanel
             catch { return false; }
         }
 
-        // A state file is /api/state's JSON, plus an optional "history": { source: [values] }.
+        // A state file is /api/state's JSON, plus an optional "history": { source: [values] } and "from_now": the sources
+        // (reset times) whose value is given in seconds from now, so that a stored example does not grow old.
         public void LoadFile(string path)
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var r = doc.RootElement;
             lock (Lock)
             {
-                Current = State.Parse(r);
-                LastOk = DateTime.UtcNow; Fixed = true;
+                var s = State.Parse(r);
+                if (r.TryGetProperty("from_now", out var fn) && fn.ValueKind == JsonValueKind.Array)
+                    foreach (var x in fn.EnumerateArray())
+                    {
+                        var src = x.GetString() ?? "";
+                        var from = src.StartsWith("ext:", StringComparison.Ordinal) ? s.Ext : s.Shared;
+                        var key = from == s.Ext ? src.Substring(4) : src;
+                        if (from.TryGetValue(key, out var sec)) from[key] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + sec;
+                    }
+                Current = s;
+                Fixed = true;
                 if (r.TryGetProperty("history", out var h) && h.ValueKind == JsonValueKind.Object)
                     foreach (var p in h.EnumerateObject())
                         if (History.TryGetValue(p.Name, out var list))
@@ -782,7 +810,9 @@ namespace AgentPanel
         static double Frac(double? v, double min, double max) => v == null || max <= min ? 0 : Clamp01((v.Value - min) / (max - min));
         static string Fmt(double? v, int prec) => v == null ? "–" : F(v.Value, prec);
         // Rounded first and +0.0 added, so a value that rounds to zero prints "0", never "-0".
-        static string F(double v, int prec) => (Math.Round(v, prec) + 0.0).ToString("F" + prec, CultureInfo.InvariantCulture);
+        static string F(double v, int prec) { prec = Math.Clamp(prec, 0, 10); return (Math.Round(v, prec) + 0.0).ToString("F" + prec, CultureInfo.InvariantCulture); }
+        // A reset time given as Unix seconds; null for one that cannot be (before 2000 or after 2100: milliseconds, say).
+        static double? UnixTime(double? s) => s >= 946684800 && s <= 4102444800 ? s : null;
 
         double Ease(string key, double target)
         {
@@ -1134,8 +1164,8 @@ namespace AgentPanel
         {
             c = canvas; dt = dtSec;
             Dictionary<string, double?[]> series;
-            lock (feed.Lock) st = feed.Current ?? new State();
-            series = feed.Series;
+            lock (feed.Lock) st = feed.Shown;
+            series = feed.Forgotten ? new Dictionary<string, double?[]>() : feed.Series;
             c.DrawImage(AgentsBackground(p), 0, 0);
             for (int i = 0; i < p.Agents.Count; i++) DrawAgentCard(i, p.Agents[i], series);
             foreach (var f in p.Footers) DrawFooter(f);
@@ -1156,11 +1186,11 @@ namespace AgentPanel
             if (a.Org.Length > 0) Text(a.Org, x0 + Font(500, 24, HasCjk(a.Name)).MeasureText(a.Name) + 10, 33, 14, Faint);
             var l7 = V(a.Left7);
             Text(l7 == null ? "–" : F(l7.Value, 0) + "%", x0 + w, 12, 46, l7 == null ? Faint : QuotaColor(l7.Value / 100), 700, "right");
-            WindowRow(Lang.Get("h5"), x0, 72, w, V(a.Left5), V(a.Window5), V(a.Reset5), false, "a" + i + "5", Lang.Get("no5h"));
-            WindowRow(Lang.Get("d7"), x0, 118, w, l7, V(a.WeekLeft), V(a.Reset7), true, "a" + i + "7", Lang.Get("nodata"), 18);
+            WindowRow(Lang.Get("h5"), x0, 72, w, V(a.Left5), V(a.Window5), UnixTime(V(a.Reset5)), false, "a" + i + "5", Lang.Get("no5h"));
+            WindowRow(Lang.Get("d7"), x0, 118, w, l7, V(a.WeekLeft), UnixTime(V(a.Reset7)), true, "a" + i + "7", Lang.Get("nodata"), 18);
             if (a.ExtraLeft != null)
             {
-                var reset = V(a.ExtraReset);
+                var reset = UnixTime(V(a.ExtraReset));
                 double? timeLeft = null;
                 if (reset != null && a.ExtraHours > 0)
                     timeLeft = Clamp01((reset.Value - DateTimeOffset.UtcNow.ToUnixTimeSeconds()) / (a.ExtraHours * 3600)) * 100;
@@ -1435,12 +1465,12 @@ namespace AgentPanel
 
         // One corner area into a transparent w x h canvas: no background, a soft drop shadow under every
         // mark so it reads on any wallpaper. rightSide right-aligns the clock. backdrop: a dark rounded card
-        // under it (desktop mode, where windows of any colour lie behind), with a red dot in its top right
-        // corner while the data is stale.
+        // under it (desktop mode, where windows of any colour lie behind). A red dot in its top right corner, and
+        // "no data" beside it, while the data is stale.
         public void DrawCorner(SKCanvas canvas, AreaDef a, bool rightSide, int w, int h, bool backdrop = false)
         {
             c = canvas; dt = 1;
-            lock (feed.Lock) st = feed.Current ?? new State();
+            lock (feed.Lock) st = feed.Shown;
             c.Clear(SKColors.Transparent);
             if (backdrop)
             {
@@ -1449,8 +1479,6 @@ namespace AgentPanel
                 c.DrawRoundRect(card, 16, 16, fill);
                 stroke.Shader = null; stroke.Color = new SKColor(255, 255, 255, 22); stroke.StrokeWidth = 1;
                 c.DrawRoundRect(card, 16, 16, stroke);
-                if (!feed.Fixed && (DateTime.UtcNow - feed.LastOk).TotalSeconds > 5)
-                { fill.Color = SKColor.Parse("#FF3B3B"); c.DrawCircle(w - 14, 14, 4, fill); }
             }
             using var shadow = new SKPaint { ImageFilter = SKImageFilter.CreateDropShadow(0, 1, 1.6f, 1.6f, new SKColor(0, 0, 0, 200)) };
             c.SaveLayer(shadow);
@@ -1479,6 +1507,11 @@ namespace AgentPanel
                     x += 76;
                 }
             }
+            if (feed.Stale)
+            {
+                fill.Shader = null; fill.Color = SKColor.Parse("#FF3B3B"); c.DrawCircle(w - 14, 14, 4, fill);
+                if (a.Type != "clock") Text(Lang.Get("nodata"), w - 24, 4, 12, SKColor.Parse("#FF6A6A"), 600, "right");
+            }
             c.Restore();
         }
 
@@ -1502,8 +1535,7 @@ namespace AgentPanel
         // A red dot and a word in the top right corner when the data is stale or the service is not elevated.
         void DrawHealth()
         {
-            bool stale = !feed.Fixed && (DateTime.UtcNow - feed.LastOk).TotalSeconds > 5;
-            string msg = stale ? Lang.Get("nodata") : (!st.Elevated ? Lang.Get("notelevated") : "");
+            string msg = feed.Stale ? Lang.Get("nodata") : (!st.Elevated ? Lang.Get("notelevated") : "");
             if (msg.Length == 0) return;
             var side = layout.Columns.LastOrDefault(c => c.Type == "clock_storage");
             float right = side != null ? side.X + 290 : W - 30;
@@ -1648,8 +1680,8 @@ namespace AgentPanel
             c = canvas; dt = dtSec;
             lock (feed.Lock)
             {
-                st = feed.Current ?? new State();
-                hist = feed.History.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+                st = feed.Shown;
+                hist = feed.Forgotten ? new Dictionary<string, List<double>>() : feed.History.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
             }
             c.DrawImage(background, 0, 0);
             for (int n = 0; n < layout.Columns.Count; n++)

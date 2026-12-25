@@ -1,36 +1,104 @@
 {
+  // Everything in the pictures of the README: the agents page, the hardware page and the wallpaper page. Draw it with
+  //   ./agentpanel_display.ps1 -Config config.example.json -State examples/demo_state.json -Png out.png -Page agents
+  // To use it, copy it to ~/.config/agentpanel/config.json and change what your computer does not have. Its sources:
+  //   device:self/...    this computer, whatever is in it          quota:codex/...   Codex, from its logs (needs usage.enabled)
+  //   device:server/...  a second computer: docs/GUIDE.md, "Several devices"     lhm:...   one sensor: its id differs per computer
+  //   ext:...            written by HWiNFO (0-2, fans) or by a script of yours (910-946, the quotas of Claude and Antigravity):
+  //                      +0 % left of the 7 days, +1 % of that time left, +2 its reset (Unix s), +3 hours to it,
+  //                      +4 to +6 the first three again for the 5-hour window
   "port": 8830,
-  "language": "en",
+  "language": "auto",
+  "usage": {
+    "enabled": false,   // true: count the tokens, and read Codex's quota. It reads the agents' session logs on this computer
+    // Two Claude logins: the folder names of their organizations, see docs/GUIDE.md. With one login use "claude" below instead
+    "claude_accounts": { "claude-work": "organization-folder-1", "claude-home": "organization-folder-2" }
+  },
+  "record": [ "ext:944", "ext:920", "quota:codex/five.left", "ext:914" ],
+  "next_page_hotkey": "Ctrl+Alt+0",
+  "pages": [
+    { "id": "agents", "title": "Agents", "hotkey": "Ctrl+Alt+1", "layout": "agents",
+      "agents": [
+        { "name": "Claude", "org": "work", "left7": "ext:940", "week_left": "ext:941", "reset7": "ext:942",
+          "left5": "ext:944", "window5": "ext:945", "reset5": "ext:946", "chart": { "series": "ext:944", "usage": "claude-work" } },
+        { "name": "Claude", "org": "home", "left7": "ext:920", "week_left": "ext:921", "reset7": "ext:922",
+          "chart": { "series": "ext:920", "usage": "claude-home" } },
+        { "name": "Codex", "org": "OpenAI", "left7": "quota:codex/week.left", "week_left": "quota:codex/week.time", "reset7": "quota:codex/week.reset",
+          "left5": "quota:codex/five.left", "window5": "quota:codex/five.time", "reset5": "quota:codex/five.reset",
+          "chart": { "series": "quota:codex/five.left", "usage": "codex" } },
+        { "name": "Antigravity", "org": "Google", "left7": "ext:910", "week_left": "ext:911", "reset7": "ext:912",
+          "left5": "ext:914", "window5": "ext:915", "reset5": "ext:916", "chart": { "series": "ext:914", "usage": "antigravity" } }
+      ],
+      "footers": [
+        { "from": 0, "to": 0, "usage": "claude-work" },
+        { "from": 1, "to": 1, "usage": "claude-home" },
+        { "from": 2, "to": 2, "usage": "codex" },
+        { "from": 3, "to": 3, "usage": "antigravity" }
+      ],
+      "devices": [
+        { "name": "This PC", "rings": [
+          { "label": "CPU", "value": "device:self/cpu.load", "unit": "%", "sub": "device:self/cpu.temp", "sub_unit": "°C" },
+          { "label": "GPU", "value": "device:self/gpu.load", "unit": "%", "sub": "device:self/gpu.temp", "sub_unit": "°C" },
+          { "label": "RAM", "value": "device:self/ram.load", "unit": "%", "sub": "device:self/ram.used", "sub_unit": " GB" },
+          { "label": "VRAM", "value": "device:self/gpu.mem_used", "max": 16, "decimals": 1, "unit": "G", "sub": "lhm:/gpu-nvidia/0/temperature/3", "sub_unit": "°C" },
+          { "label": "Net ↓", "value": "device:self/net.down", "max": 300, "sub": "device:self/net.down", "sub_unit": " Mb" },
+          { "label": "Net ↑", "value": "device:self/net.up", "max": 50, "sub": "device:self/net.up", "sub_unit": " Mb" },
+          { "label": "DIMM", "value": "lhm:/memory/dimm/1/temperature/1", "min": 20, "max": 90, "unit": "°" },
+          { "label": "C:", "value": "device:self/disk.c.used", "unit": "%", "sub": "lhm:/nvme/1/temperature/0", "sub_unit": "°C" } ] },
+        { "name": "Server", "rings": [
+          { "label": "CPU", "value": "device:server/cpu.load", "unit": "%", "sub": "device:server/cpu.temp", "sub_unit": "°C" },
+          { "label": "GPU", "value": "device:server/gpu.load", "unit": "%", "sub": "device:server/gpu.temp", "sub_unit": "°C" },
+          { "label": "C:", "value": "device:server/disk.c.used", "unit": "%" },
+          { "label": "Net ↓", "value": "device:server/net.down", "max": 100, "decimals": 1, "sub": "device:server/net.down", "sub_unit": " Mb" } ] }
+      ] },
+    { "id": "hardware", "title": "Hardware", "hotkey": "Ctrl+Alt+2", "layout": "columns" },
+    { "id": "wallpaper", "title": "Wallpaper", "hotkey": "Ctrl+Alt+3", "layout": "corners",
+      "areas": {
+        "top_left": { "type": "empty" },
+        "top_right": { "type": "clock" },
+        "bottom_left": { "type": "rings", "title": "Agents · 7-day left", "items": [
+          { "label": "Claude", "value": "ext:940", "unit": "%", "style": "quota" },
+          { "label": "Codex", "value": "quota:codex/week.left", "unit": "%", "style": "quota" },
+          { "label": "Antigravity", "value": "ext:910", "unit": "%", "style": "quota" },
+          { "label": "Claude home", "value": "ext:920", "unit": "%", "style": "quota" } ] },
+        "bottom_right": { "type": "rings", "title": "This PC", "items": [
+          { "label": "CPU", "value": "device:self/cpu.load", "unit": "%", "sub": "device:self/cpu.temp" },
+          { "label": "GPU", "value": "device:self/gpu.load", "unit": "%", "sub": "device:self/gpu.temp" },
+          { "label": "RAM", "value": "device:self/ram.load", "unit": "%" },
+          { "label": "Disk", "value": "device:self/disk.c.used", "unit": "%" } ] }
+      } }
+  ],
+  // The hardware page, left to right
   "columns": [
     {
       "type": "rings", "title": "Agents",
       "cells": [
         { "label": "Claude", "value": "ext:940", "inner_ring": "ext:941", "unit": "%", "style": "quota", "sub": { "source": "ext:943", "unit": "h", "missing": "–" } },
-        { "label": "Codex", "value": "ext:950", "inner_ring": "ext:951", "unit": "%", "style": "quota", "sub": { "source": "ext:953", "unit": "h", "missing": "–" } },
-        { "label": "Gemini", "value": "ext:910", "inner_ring": "ext:911", "unit": "%", "style": "quota", "sub": { "source": "ext:913", "unit": "h", "missing": "–" } },
-        { "label": "Copilot", "value": "ext:920", "inner_ring": "ext:921", "unit": "%", "style": "quota", "sub": { "source": "ext:923", "unit": "h", "missing": "–" } }
+        { "label": "Claude", "value": "ext:920", "inner_ring": "ext:921", "unit": "%", "style": "quota", "sub": { "source": "ext:923", "unit": "h", "missing": "–" } },
+        { "label": "Codex", "value": "quota:codex/week.left", "inner_ring": "quota:codex/week.time", "unit": "%", "style": "quota", "sub": { "source": "quota:codex/week.hours", "unit": "h", "missing": "–" } },
+        { "label": "Antigravity", "value": "ext:910", "inner_ring": "ext:911", "unit": "%", "style": "quota", "sub": { "source": "ext:913", "unit": "h", "missing": "–" } }
       ]
     },
     {
-      "type": "rings", "title": "Server", "offline": "ext:939",
+      "type": "rings", "title": "Server", "offline": "device:server/online",
       "cells": [
-        { "label": "CPU", "value": "ext:930", "unit": "%", "sub": { "source": "ext:938", "unit": "°C" } },
-        { "label": "GPU", "value": "ext:931", "unit": "%", "sub": { "source": "ext:932", "unit": "°C" } },
-        { "label": "↓ Down", "value": "ext:933", "ring": "ext:935", "decimals": 1, "inner": "Mbps", "label_color": "#6FA8FF" },
-        { "label": "↑ Up", "value": "ext:934", "ring": "ext:936", "decimals": 1, "inner": "Mbps", "label_color": "#FF9F43" }
+        { "label": "CPU", "value": "device:server/cpu.load", "unit": "%", "sub": { "source": "device:server/cpu.temp", "unit": "°C" } },
+        { "label": "GPU", "value": "device:server/gpu.load", "unit": "%", "sub": { "source": "device:server/gpu.temp", "unit": "°C" } },
+        { "label": "↓ Down", "value": "device:server/net.down", "ring": "device:server/net.down_pct", "decimals": 1, "inner": "Mbps", "label_color": "#6FA8FF" },
+        { "label": "↑ Up", "value": "device:server/net.up", "ring": "device:server/net.up_pct", "decimals": 1, "inner": "Mbps", "label_color": "#FF9F43" }
       ],
       "bars": [
-        { "label": "C:", "used": "ext:960", "read": "ext:961", "write": "ext:962" },
-        { "label": "D:", "used": "ext:963", "read": "ext:964", "write": "ext:965" }
+        { "label": "C:", "used": "device:server/disk.c.used", "read": "device:server/disk.c.read", "write": "device:server/disk.c.write" },
+        { "label": "D:", "used": "device:server/disk.d.used", "read": "device:server/disk.d.read", "write": "device:server/disk.d.write" }
       ]
     },
     {
-      "type": "device", "title": "AMD Ryzen 7 9800X3D",
-      "load": "lhm:/amdcpu/0/load/0", "temperature": "lhm:/amdcpu/0/temperature/2", "power": "lhm:/amdcpu/0/power/0",
+      "type": "device", "title": "CPU",
+      "load": "device:self/cpu.load", "temperature": "device:self/cpu.temp", "power": "device:self/cpu.power",
       "rows": [
         { "label": "CPU Clock", "source": "lhm:/amdcpu/0/clock/1", "unit": " GHz", "decimals": 2, "max": 5500, "divide": 1000 },
         { "label": "Core VID", "source": "lhm:/amdcpu/0/voltage/2", "unit": " V", "decimals": 3, "max": 2 },
-        { "label": "CCD Temp", "source": "lhm:/amdcpu/0/temperature/3", "unit": "°C", "min": 25, "max": 95 }
+        { "label": "Core Temp", "source": "lhm:/amdcpu/0/temperature/3", "unit": "°C", "min": 25, "max": 95 }
       ],
       "fans": [
         { "label": "CPU", "source": "ext:0" },
@@ -39,47 +107,41 @@
       ]
     },
     {
-      "type": "device", "title": "NVIDIA GeForce RTX 5080",
-      "load": "lhm:/gpu-nvidia/0/load/0", "temperature": "lhm:/gpu-nvidia/0/temperature/0", "power": "lhm:/gpu-nvidia/0/power/0",
+      "type": "device", "title": "GPU",
+      "load": "device:self/gpu.load", "temperature": "device:self/gpu.temp", "power": "device:self/gpu.power",
       "rows": [
         { "label": "GPU Clock", "source": "lhm:/gpu-nvidia/0/clock/0", "unit": " MHz", "max": 3200 },
         { "label": "VRAM Temp", "source": "lhm:/gpu-nvidia/0/temperature/3", "unit": "°C", "min": 25, "max": 100 },
-        { "label": "VRAM", "source": "lhm:/gpu-nvidia/0/smalldata/1", "unit": " GB", "decimals": 1, "max": 16303, "divide": 1024 }
+        { "label": "VRAM", "source": "device:self/gpu.mem_used", "unit": " GB", "decimals": 1, "max": 16 }
       ],
       "card_fan": "lhm:/gpu-nvidia/0/fan/1"
     },
     {
       "type": "rings", "title": "This PC",
       "cells": [
-        { "label": "↓ Down", "value": "ext:900", "max": 300, "inner": "Mbps", "label_color": "#6FA8FF", "sub": "Broadband", "sub_faint": true },
-        { "label": "↑ Up", "value": "ext:901", "max": 50, "inner": "Mbps", "label_color": "#FF9F43", "sub": "Broadband", "sub_faint": true },
-        { "label": "Memory", "value": "lhm:/ram/load/0", "unit": "%", "sub": { "source": "lhm:/ram/data/0", "decimals": 1, "unit": " GB used" } },
-        { "label": "DIMM", "value": "lhm:/memory/dimm/1/temperature/1", "min": 20, "max": 90, "unit": "°C", "sub": "DDR5", "sub_faint": true }
+        { "label": "↓ Down", "value": "device:self/net.down", "max": 300, "inner": "Mbps", "label_color": "#6FA8FF", "sub": "Network", "sub_faint": true },
+        { "label": "↑ Up", "value": "device:self/net.up", "max": 50, "inner": "Mbps", "label_color": "#FF9F43", "sub": "Network", "sub_faint": true },
+        { "label": "Memory", "value": "device:self/ram.load", "unit": "%", "sub": { "source": "device:self/ram.used", "decimals": 1, "unit": " GB used" } },
+        { "label": "DIMM", "value": "lhm:/memory/dimm/1/temperature/1", "min": 20, "max": 90, "unit": "°C", "sub": "Temp", "sub_faint": true }
       ]
     },
     { "type": "clock_storage" }
   ],
-  "next_page_hotkey": "Ctrl+Alt+0",
-  "wallpaper_engine": {
-    "exe": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe",
-    "monitor": 2,
-    "playlist": "BarScreen"
-  },
-  "pages": [
-    { "id": "hardware", "title": "Hardware", "hotkey": "Ctrl+Alt+2", "layout": "columns" },
-    { "id": "wallpaper", "title": "Wallpaper", "hotkey": "Ctrl+Alt+3", "layout": "corners",
-      "areas": {
-        "top_left": { "type": "empty" },
-        "top_right": { "type": "clock" },
-        "bottom_left": { "type": "rings", "title": "Agents · 7-day left", "items": [
-          { "label": "Claude", "value": "ext:940", "unit": "%", "style": "quota" },
-          { "label": "Codex", "value": "ext:950", "unit": "%", "style": "quota" },
-          { "label": "Gemini", "value": "ext:910", "unit": "%", "style": "quota" },
-          { "label": "Copilot", "value": "ext:920", "unit": "%", "style": "quota" } ] },
-        "bottom_right": { "type": "rings", "title": "This PC", "items": [
-          { "label": "CPU", "value": "lhm:/amdcpu/0/load/0", "unit": "%", "sub": "lhm:/amdcpu/0/temperature/2" },
-          { "label": "GPU", "value": "lhm:/gpu-nvidia/0/load/0", "unit": "%", "sub": "lhm:/gpu-nvidia/0/temperature/0" },
-          { "label": "RAM", "value": "lhm:/ram/load/0", "unit": "%" } ] }
-      } }
-  ]
+  // Cards on an ordinary screen; the tray menu switches them on under "Display mode"
+  "desktop": {
+    "enabled": false, "screen": "primary", "arrange": "group", "group": { "at": "bottom_right", "direction": "vertical" },
+    "cards": [
+      { "type": "clock" },
+      { "type": "rings", "title": "Agents · 7-day left", "items": [
+        { "label": "Claude", "value": "ext:940", "unit": "%", "style": "quota" },
+        { "label": "Codex", "value": "quota:codex/week.left", "unit": "%", "style": "quota" },
+        { "label": "Antigravity", "value": "ext:910", "unit": "%", "style": "quota" },
+        { "label": "Claude home", "value": "ext:920", "unit": "%", "style": "quota" } ] },
+      { "type": "rings", "title": "This PC", "items": [
+        { "label": "CPU", "value": "device:self/cpu.load", "unit": "%", "sub": "device:self/cpu.temp" },
+        { "label": "GPU", "value": "device:self/gpu.load", "unit": "%", "sub": "device:self/gpu.temp" },
+        { "label": "RAM", "value": "device:self/ram.load", "unit": "%" },
+        { "label": "Disk", "value": "device:self/disk.c.used", "unit": "%" } ] }
+    ]
+  }
 }

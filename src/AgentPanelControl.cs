@@ -40,7 +40,8 @@ namespace AgentPanelControl
         static int failures;
         static DateTime nextStart = DateTime.MinValue;
         static readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(2) };
-        static DateTime lastData = DateTime.MinValue;
+        static long lastData = -1;      // when the state last was a new one (ticks): see Feed.Age in the renderer
+        static string lastStamp = "";
         static bool lastElevated = true;
         static ToolStripMenuItem pauseItem;
         static ToolStripLabel header;
@@ -50,7 +51,7 @@ namespace AgentPanelControl
         static readonly Dictionary<string, string> En = new Dictionary<string, string>
         {
             ["tip"] = "Agent Panel: {0}", ["paused"] = "Paused",
-            ["nodata"] = "No data: the data service does not answer", ["notelevated"] = "Data service not elevated: no temperatures",
+            ["nodata"] = "No data: the data service does not answer, or a sensor hangs", ["notelevated"] = "Data service not elevated: no temperatures",
             ["starting"] = "Starting…", ["ok"] = "Running",
             ["settings"] = "Open settings", ["pages"] = "Page", ["next"] = "Next page",
             ["modes"] = "Display mode", ["modePanel"] = "Full-screen panel", ["modeDesk"] = "Desktop cards", ["modePhone"] = "Other devices",
@@ -62,7 +63,7 @@ namespace AgentPanelControl
         static readonly Dictionary<string, string> ZhCn = new Dictionary<string, string>
         {
             ["tip"] = "Agent Panel：{0}", ["paused"] = "已暂停",
-            ["nodata"] = "没有数据：数据服务没有响应", ["notelevated"] = "数据服务没有提权：缺温度数据",
+            ["nodata"] = "没有数据：数据服务没有响应，或有传感器卡住", ["notelevated"] = "数据服务没有提权：缺温度数据",
             ["starting"] = "正在启动…", ["ok"] = "运行正常",
             ["settings"] = "打开设置", ["pages"] = "页面", ["next"] = "下一页",
             ["modes"] = "显示方式", ["modePanel"] = "全屏面板", ["modeDesk"] = "桌面卡片", ["modePhone"] = "其他设备",
@@ -406,12 +407,13 @@ namespace AgentPanelControl
                 try
                 {
                     var json = http.GetStringAsync(url + "/api/state").GetAwaiter().GetResult();
-                    lastData = DateTime.Now;
+                    var stamp = System.Text.RegularExpressions.Regex.Match(json, "\"t\":(\\d+)").Value;
+                    if (stamp != lastStamp) { lastStamp = stamp; lastData = Environment.TickCount64; }
                     lastElevated = !json.Contains("\"elevated\":false");
                 }
                 catch { }
             }
-            bool fresh = (DateTime.Now - lastData).TotalSeconds <= 5;
+            bool fresh = lastData >= 0 && Environment.TickCount64 - lastData <= 5000;
             bool rendering = renderer != null && !renderer.HasExited;
             var grey = Color.FromArgb(140, 144, 166); var red = Color.FromArgb(255, 59, 59);
             var amber = Color.FromArgb(255, 160, 61); var green = Color.FromArgb(74, 222, 128);

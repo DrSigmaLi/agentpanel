@@ -83,7 +83,8 @@ var m = /[#&]k=([A-Za-z0-9_\-]+)/.exec(location.hash);
 if (m) { store(KEY_STORE, m[1]); if (history.replaceState) history.replaceState(null, '', location.pathname + location.search); }
 var key = store(KEY_STORE) || '';
 
-var layout = null, state = null, series = null, pageIdx = 0, lastOk = 0, failMsg = '';
+// lastOk: when the state last was a new one. The service can go on answering with an old one (a sensor hangs).
+var layout = null, state = null, series = null, pageIdx = 0, lastOk = 0, lastT = null, failMsg = '', FORGET = 60000;
 var REFRESH = Math.max(1, +params.refresh || 2) * 1000;
 
 function get(path, done) {
@@ -107,13 +108,14 @@ function V(src) {
   else if (src.indexOf('ext:') === 0) v = state.ext && state.ext[src.slice(4)];
   else if (src.indexOf('device:') === 0 || src.indexOf('quota:') === 0) {
     var cut = src.indexOf('/'), key = src.slice(src.indexOf(':') + 1, cut), name = src.slice(cut + 1);
+    if (key === 'self' && src.charAt(0) === 'd') key = state.device;
     var o = (src.charAt(0) === 'd' ? state.devices : state.quota) || {}; o = o[key];
     v = o && (o.v && o.v[name] !== undefined ? o.v[name] : o[name]);
   }
   else if (src.indexOf('usage:') === 0) { var dot = src.lastIndexOf('.'), p = src.slice(6, dot); v = state.usage && state.usage[p] && state.usage[p][src.slice(dot + 1)]; }
   return typeof v === 'number' && isFinite(v) ? v : null;
 }
-function F(v, d) { return v === null || v === undefined ? '–' : v.toFixed(d || 0); }
+function F(v, d) { return v === null || v === undefined ? '–' : v.toFixed(Math.max(0, Math.min(10, d || 0))); }
 function clamp(t) { return t < 0 ? 0 : t > 1 ? 1 : t; }
 function frac(v, min, max) { if (min === undefined) min = 0; if (max === undefined) max = 100; return v === null || max <= min ? 0 : clamp((v - min) / (max - min)); }
 function num(o, k, d) { return o && typeof o[k] === 'number' ? o[k] : d; }
@@ -138,7 +140,7 @@ var WORDS = {
   loading: ['Loading…', '正在加载…'], left7: ['7-day left', '7 天剩余'], h5: ['5 h', '5 小时'], d7: ['7 d', '7 天'], d30: ['30 d', '30 天'],
   nodata: ['no data', '无数据'], no5h: ['no 5 h window', '无 5 小时窗口'], used: ['used {0}%', '已用 {0}%'], resets: [' · resets {0}', ' · {0} 重置'],
   collecting: ['collecting…', '正在收集…'], peak: ['peak ', '峰值 '], today: ['Today', '今天'], inp: ['in', '输入'], out: ['out', '输出'], cache: ['cache', '缓存'],
-  offline: ['offline', '离线'], load: ['load {0}%', '负载 {0}%'], fans: ['Fans', '风扇'], storage: ['Storage', '存储'],
+  offline: ['offline', '离线'], stale: ['No new data since {0}.', '{0} 之后没有新数据。'], load: ['load {0}%', '负载 {0}%'], fans: ['Fans', '风扇'], storage: ['Storage', '存储'],
   nothing: ['This page has nothing to show here.', '这一页在这里没有可显示的内容。'],
   refused: ['Refused.', '被拒绝。'],
   nokey: ['This device has no access key yet. On the PC, open Agent Panel\'s settings, Phone tab, and scan its QR code.', '这台设备还没有访问密钥。请在电脑上打开 Agent Panel 设置的“手机”标签，扫描那里的二维码。'],
@@ -252,7 +254,7 @@ function windowRow(label, left, timeLeft, reset, weekday, empty, cls) {
   if (left === null) info = empty;
   else {
     info = t('left', F(left));
-    if (reset !== null) { var rd = new Date(reset * 1000); info += t('resets', (weekday ? day(rd) + ' ' : '') + hm(rd)); }
+    if (reset !== null && reset >= 946684800 && reset <= 4102444800) { var rd = new Date(reset * 1000); info += t('resets', (weekday ? day(rd) + ' ' : '') + hm(rd)); }
   }
   var f = left === null ? 0 : left / 100;
   return '<div class="row"><b class="dim">' + esc(label) + '</b><span class="small ' + (left === null ? 'faint' : 'dim') + '">' + info + '</span></div>' +
@@ -343,9 +345,9 @@ function column(col) {
     h += '<div class="rings">' + (col.cells || []).slice(0, 4).map(cell).join('') + '</div>';
     (col.bars || []).forEach(function (b) { h += diskRow(b.label, V(b.used), V(b.read), V(b.write), null); });
   } else if (col.type === 'device') {
-    var t = V(col.temperature), p = V(col.power);
+    var temp = V(col.temperature), p = V(col.power);   // not "t": that is the translation, needed below
     h += '<div class="title">' + esc(col.title) + '</div><div class="flex" style="margin-top:8px">';
-    h += '<div style="text-align:center;margin-right:16px">' + ring(110, 10, frac(V(col.load), 0, 100), null, ringText(110, F(t), t === null ? '' : '°C', t('load', F(V(col.load))), tempColor(t))) +
+    h += '<div style="text-align:center;margin-right:16px">' + ring(110, 10, frac(V(col.load), 0, 100), null, ringText(110, F(temp), temp === null ? '' : '°C', t('load', F(V(col.load))), tempColor(temp))) +
       '<div style="font-size:18px;margin-top:4px">' + (p === null ? '–' : F(p, 1) + ' W') + '</div></div><div style="flex:1;-webkit-flex:1">';
     (col.rows || []).slice(0, 3).forEach(function (r) {
       var v = V(r.source), dv = num(r, 'divide', 1);
@@ -399,11 +401,13 @@ function draw() {
     return;
   }
   gid = 0;
+  if (lastOk && Date.now() - lastOk > FORGET) { state = {}; series = null; }   // too old to be shown at all
   var p = pages()[pageIdx] || { layout: 'columns' }, body;
   if (p.layout === 'agents') body = pageAgents(p);
   else if (p.layout === 'corners') body = pageCorners(p);
   else body = pageColumns();
   if (state.elevated === false) body = '<div class="card wide small" style="color:#FFC53D">' + t('notelevated') + '</div>' + body;
+  if (!fresh) body = '<div class="card wide small" style="color:#FF6A6A">' + t('stale', hm(new Date(lastOk))) + '</div>' + body;
   main.innerHTML = body + connectCard();
 }
 function setPage(i) {
@@ -469,7 +473,7 @@ function loadLayout() {
 }
 function loadState() {
   get('state', function (err, s) {
-    if (err) failMsg = err; else { state = s; lastOk = Date.now(); failMsg = ''; if (!layout) loadLayout(); }
+    if (err) failMsg = err; else { if (s.t !== lastT) { state = s; lastT = s.t; lastOk = Date.now(); } failMsg = ''; if (!layout) loadLayout(); }
     draw();
   });
 }
