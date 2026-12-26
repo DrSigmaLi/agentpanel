@@ -467,6 +467,11 @@ another program already holds is skipped and noted in `display.log`.
 
 ## External values
 
+Agent cards accept an optional `read_at` source (Unix seconds) and `read_status` source.
+Set the status to 0 for normal operation, 1 while retrying, 2 when sign-in is required,
+3 while rate limited or 4 when automatic refresh has stopped. The last value remains visible.
+The age appears after `read_max_minutes` (15 by default), including alongside a status message.
+
 Anything that can write to the registry can put a number on the panel. With the default
 `external` settings, value `n` is `HKCU\SOFTWARE\HWiNFO64\VSB\ValueRaw<n>`. This is where
 [HWiNFO](https://www.hwinfo.com/)'s *Gadget* output writes the sensors you tick there, so board fans

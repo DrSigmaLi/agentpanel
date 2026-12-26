@@ -49,6 +49,10 @@ namespace AgentPanel
             ["tokens24"] = ("{0} tokens · 24 h", "24 小时 {0} token"), ["peakrate"] = ("peak {0} / 10 min", "峰值 {0} / 10 分钟"),
             ["ago24"] = ("24 h ago", "24 小时前"), ["ago12"] = ("12 h ago", "12 小时前"), ["now"] = ("now", "现在"),
             ["readago"] = ("last updated {0} ago", "上次更新：{0}前"),
+            ["retry"] = ("Retrying", "更新失败，重试中"),
+            ["signin"] = ("Sign in again", "请重新登录"),
+            ["limited"] = ("Rate limited", "请求受限，等待中"),
+            ["paused"] = ("Refresh paused", "自动续期已暂停"),
         };
         // A length of time in its two largest units: "2 h 45 min", "3 d 4 h".
         public static string Age(double seconds)
@@ -214,7 +218,7 @@ namespace AgentPanel
         public string ExtraLabel, ExtraLeft, ExtraReset;
         public double ExtraHours = 168;
         // "read_at": when the quota was last read (Unix s). Past "read_max_minutes" the card says how long ago.
-        public string ReadAt;
+        public string ReadAt, ReadStatus;
         public double ReadMaxMinutes = 15;
         public string ChartSeries, ChartUsage, ChartTitle = "", ChartUsageLabel;
         public bool ChartInvert;
@@ -571,7 +575,7 @@ namespace AgentPanel
                         {
                             Name = S(g, "name", ""), Org = S(g, "org", ""), Left7 = S(g, "left7"), WeekLeft = S(g, "week_left"),
                             Reset7 = S(g, "reset7"), Left5 = S(g, "left5"), Window5 = S(g, "window5"), Reset5 = S(g, "reset5"),
-                            ReadAt = S(g, "read_at"), ReadMaxMinutes = D(g, "read_max_minutes", 15),
+                            ReadAt = S(g, "read_at"), ReadStatus = S(g, "read_status"), ReadMaxMinutes = D(g, "read_max_minutes", 15),
                         };
                         if (g.TryGetProperty("chart", out var ch) && ch.ValueKind == JsonValueKind.Object)
                         {
@@ -1197,19 +1201,27 @@ namespace AgentPanel
                 WindowRow(a.ExtraLabel ?? "", x0, 172, w, V(a.ExtraLeft), timeLeft, reset, true, "a" + i + "x", Lang.Get("nodata"));
             }
             DrawAgentChart(x0, ChartTop, w, 372 - ChartTop, a, series);
-            DrawAge(x0, 53, V(a.ReadAt), a.ReadMaxMinutes);
+            DrawAge(x0, 53, V(a.ReadAt), a.ReadMaxMinutes, V(a.ReadStatus));
         }
 
-        // Under the name, once the quota was last read longer ago than maxMinutes: an amber dot and how long ago. The
-        // numbers below stay as they were read; this line says that they are old. readAt: Unix s; none, no line.
-        void DrawAge(float x, float y, double? readAt, double maxMinutes)
+        // A status can explain a missing reading even before the first success.
+        void DrawAge(float x, float y, double? readAt, double maxMinutes, double? status)
         {
-            if (readAt == null) return;
-            double age = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - readAt.Value;
-            if (age < maxMinutes * 60) return;
+            string note = status switch {
+                1 => Lang.Get("retry"), 2 => Lang.Get("signin"), 3 => Lang.Get("limited"),
+                4 => Lang.Get("paused"), _ => ""
+            };
+            var seconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - readAt;
+            if (seconds >= maxMinutes * 60)
+            {
+                string age = Lang.Age(seconds.Value);
+                note = note.Length == 0 ? string.Format(Lang.Get("readago"), age)
+                    : note + " · " + age + (Lang.Zh ? "前" : " ago");
+            }
+            if (note.Length == 0) return;
             fill.Shader = null; fill.Color = Quota[1];
             c.DrawCircle(x + 4, y + 9, 4, fill);
-            Text(string.Format(Lang.Get("readago"), Lang.Age(age)), x + 14, y, 13, Quota[1], 600);
+            Text(note, x + 14, y, 13, Quota[1], 600);
         }
 
         // A countdown bar: its length is the share of the quota left, shrinking as it is used, coloured from green

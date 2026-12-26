@@ -108,4 +108,13 @@ test('token counts are written with the right letter', () => {
   const page = start({ state: state(1, { usage: { codex: { rate24h: [1500000, 1000000] } } }) }, '', agents({ chart: { usage: 'codex' } }));
   assert(page.text().includes('2.5M'), 'two and a half million are not 2.5M');
 });
+test('quota status explains delays and keeps the last reading and age', () => {
+  const config = agents({ read_status: 'ext:4', read_at: 'ext:5' });
+  for (const [code, label] of ['last updated', 'Retrying', 'Sign in again', 'Rate limited', 'Refresh paused'].entries()) {
+    const page = start({ state: state(1, { ext: { 1: 81, 4: code, 5: Date.UTC(2026, 11, 24, 9) / 1000 } }) }, '', config);
+    assert(page.text().includes(label) && page.text().includes('1 h ago') && big(page)[2] === '81%', label);
+  }
+  const fresh = start({ state: state(1, { ext: { 4: 2 } }) }, '', config);
+  assert(fresh.text().includes('Sign in again'), 'missing login before first reading');
+});
 process.exit(failed ? 1 : 0);
