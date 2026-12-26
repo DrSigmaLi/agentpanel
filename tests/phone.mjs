@@ -117,4 +117,22 @@ test('quota status explains delays and keeps the last reading and age', () => {
   const fresh = start({ state: state(1, { ext: { 4: 2 } }) }, '', config);
   assert(fresh.text().includes('Sign in again'), 'missing login before first reading');
 });
+test('reset notices link only to the verified post during the forecast, without changing quota', () => {
+  const now = Date.UTC(2026, 11, 24, 10) / 1000;
+  const notice = { handle: 'example', label: 'Example', posted: 'ext:2', deadline: 'ext:3',
+    checked: 'ext:4', status: 'ext:5', post_high: 'ext:6', post_low: 'ext:7' };
+  const show = (status, extra = {}, n = notice) => start({ state: state(1, { ext: {
+    1: 76, 2: now - 86400, 3: now + 3661, 4: now, 5: status, 6: 1234567890, 7: 123, ...extra
+  } }) }, '', agents({ reset_notice: n }));
+  const live = show(1);
+  assert(live.html().includes('href="https://x.com/example/status/1234567890000000123"') &&
+    live.text().includes('01:01:01') && live.text().includes('account pending'), 'active notice');
+  for (const [s, text] of [[0,'No verified announcement'], [2,'Deadline passed'], [3,'Cancelled'], [4,'quota increased'], [5,'Source stale']]) {
+    const page = show(s);
+    assert(page.html().includes('href="https://x.com/example"') && page.text().includes(text) && big(page)[2] === '76%', text);
+  }
+  assert(show(1, { 3: now }).text().includes('Deadline passed'), 'expired countdown');
+  assert(show(1, { 4: now - 10801 }).text().includes('Source stale'), 'expired check');
+  assert(!show(1, {}, { ...notice, handle: 'not/a/user' }).html().includes('x.com/'), 'invalid profile');
+});
 process.exit(failed ? 1 : 0);

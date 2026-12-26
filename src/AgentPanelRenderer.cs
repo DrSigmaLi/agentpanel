@@ -205,13 +205,56 @@ namespace AgentPanel
         public double Min, Max = 100, Divide = 1;   // Divide: the number shown is value / Divide (min and max stay raw)
     }
 
-    // Page layout "agents": four agent cards, a footer row under them, and a column of devices.
-    // An agent's values are sources: the 7-day quota left (%), the week's time left (%), the 5-hour
-    // quota left and its window's time left (%), and both reset times (Unix s). Its chart is either a
-    // recorded series (/api/series, "invert" draws 100 - value: used instead of left) or the token
-    // usage of a provider per 10 minutes.
+    // A public announcement is a deadline, independent of every account quota and reset.
+    public sealed class ResetNotice
+    {
+        public string Handle, Label, Posted, Deadline, High, Low, Checked, Status;
+        public SKImage Avatar;
+        public static bool ValidHandle(string s) => !string.IsNullOrEmpty(s) && s.Length <= 15 &&
+            s.All(c => c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z');
+
+        public (string Url, string Detail, string Clock, double Fraction) Read(State state, long now)
+        {
+            var profile = "https://x.com/" + Handle;
+            double status = state.Get(Status) ?? 0;
+            double check = state.Get(Checked) ?? 0;
+            string no = Lang.Zh ? "暂无已核实预告" : "No verified announcement";
+            if (check > 0 && (now - check > 10800 || check > now + 60)) status = 5;
+            if (status == 1 && check > 0)
+            {
+                double at = state.Get(Posted) ?? 0, due = state.Get(Deadline) ?? 0;
+                double hi = state.Get(High) ?? -1, lo = state.Get(Low) ?? -1;
+                if (at >= 946684800 && at <= now && due > at && due - at <= 259200 && due < 4102444800
+                    && hi >= 100000000 && hi < 100000000000 && lo >= 0 && lo < 1000000000
+                    && hi == Math.Truncate(hi) && lo == Math.Truncate(lo))
+                {
+                    if (due <= now) status = 2;
+                    else
+                    {
+                        var id = hi.ToString("0", CultureInfo.InvariantCulture) + lo.ToString("000000000", CultureInfo.InvariantCulture);
+                        var local = DateTimeOffset.FromUnixTimeSeconds((long)due).ToLocalTime().ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
+                        long s = (long)due - now;
+                        string clock = $"{s / 3600:00}:{s / 60 % 60:00}:{s % 60:00}";
+                        return (profile + "/status/" + id, Lang.Zh ? $"最晚 {local} · 待账号确认" : $"By {local} · account pending",
+                                clock, (due - now) / (due - at));
+                    }
+                }
+            }
+            string detail = status switch {
+                2 => Lang.Zh ? "已过截止时间 · 待账号确认" : "Deadline passed · account pending",
+                3 => Lang.Zh ? "预告已取消或调整" : "Cancelled or revised",
+                4 => Lang.Zh ? "账号额度已回升" : "Account quota increased",
+                5 => Lang.Zh ? "来源已过期 · 暂无已核实预告" : "Source stale · no verified notice",
+                _ => no
+            };
+            return (profile, detail, "", 0);
+        }
+    }
+
+    // Agent cards use quota and time-left sources, plus a recorded series or per-provider usage chart.
     public sealed class AgentDef
     {
+        public ResetNotice Notice;
         public string Name = "", Org = "", Left7, WeekLeft, Reset7, Left5, Window5, Reset5;
         // a third bar: a quota of its own (Claude's Fable weekly limit, Antigravity's Claude and GPT bucket);
         // ExtraHours: the length of its window, for the time mark (default a week)
@@ -586,6 +629,19 @@ namespace AgentPanel
                         {
                             ag.ExtraLabel = S(ex, "label", ""); ag.ExtraLeft = S(ex, "left"); ag.ExtraReset = S(ex, "reset");
                             ag.ExtraHours = D(ex, "hours", 168);
+                        }
+                        if (ag.ExtraLeft == null && g.TryGetProperty("reset_notice", out var rn) &&
+                            rn.ValueKind == JsonValueKind.Object && ResetNotice.ValidHandle(S(rn, "handle")))
+                        {
+                            string handle = S(rn, "handle");
+                            var notice = new ResetNotice { Handle = handle, Label = S(rn, "label", handle),
+                                Posted = S(rn, "posted"), Deadline = S(rn, "deadline"), High = S(rn, "post_high"),
+                                Low = S(rn, "post_low"), Checked = S(rn, "checked"), Status = S(rn, "status") };
+                            string photo = S(rn, "avatar", "");
+                            if (photo.Length > 0 && photo.Length < 100000)
+                                try { notice.Avatar = SKImage.FromEncodedData(Convert.FromBase64String(photo)); }
+                                catch (Exception) { } // invalid or unavailable photo: use the X mark
+                            ag.Notice = notice;
                         }
                         page.Agents.Add(ag);
                     }
@@ -1200,8 +1256,50 @@ namespace AgentPanel
                     timeLeft = Clamp01((reset.Value - DateTimeOffset.UtcNow.ToUnixTimeSeconds()) / (a.ExtraHours * 3600)) * 100;
                 WindowRow(a.ExtraLabel ?? "", x0, 172, w, V(a.ExtraLeft), timeLeft, reset, true, "a" + i + "x", Lang.Get("nodata"));
             }
+            else if (a.Notice != null) DrawNotice(i, a.Notice);
             DrawAgentChart(x0, ChartTop, w, 372 - ChartTop, a, series);
             DrawAge(x0, 53, V(a.ReadAt), a.ReadMaxMinutes, V(a.ReadStatus));
+        }
+
+        public static SKRect NoticeButton(int i)
+        {
+            float x = AgentCard(i).Left + 20;
+            return new SKRect(x, 168, x + 48, 216);
+        }
+
+        public string NoticeUrl(PageDef page, float x, float y)
+        {
+            if (page?.Kind != "agents") return null;
+            for (int i = 0; i < page.Agents.Count; i++)
+                if (page.Agents[i].Notice is ResetNotice n && NoticeButton(i).Contains(x, y))
+                    return n.Read(st, DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Url;
+            return null;
+        }
+
+        void DrawNotice(int i, ResetNotice notice)
+        {
+            var r = NoticeButton(i);
+            var v = notice.Read(st, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            var accent = v.Clock.Length > 0 ? Read[2] : Dim;
+            fill.Shader = null; fill.Color = accent;
+            c.DrawCircle(r.MidX, r.MidY, 22, fill);
+            if (notice.Avatar != null)
+            {
+                using var path = new SKPath();
+                path.AddCircle(r.MidX, r.MidY, 20);
+                c.Save();
+                c.ClipPath(path, SKClipOperation.Intersect, true);
+                c.DrawImage(notice.Avatar, new SKRect(r.Left + 4, r.Top + 4, r.Right - 4, r.Bottom - 4),
+                    new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+                c.Restore();
+            }
+            else Text("X", r.MidX, r.Top + 12, 19, SKColors.Black, 700, "center");
+            float x = r.Right + 9, w = 275;
+            string label = notice.Label + (v.Clock.Length == 0 ? " ↗" : (Lang.Zh ? " · 预告 ↗" : " · Forecast ↗"));
+            Text(label, x, 166, 15, accent, 600);
+            Text(v.Clock, x + w, 164, 18, White, 700, "right");
+            Bar(x, 188, w, 7, v.Fraction, solid: Read[2]);
+            Text(v.Detail, x, 198, 13, Dim, 500);
         }
 
         // A status can explain a missing reading even before the first success.
@@ -2280,8 +2378,35 @@ namespace AgentPanel
             g.DrawImage(gdi, dest, new System.Drawing.Rectangle(0, 0, Panel.W, Panel.H), System.Drawing.GraphicsUnit.Pixel);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { Cursor.Hide(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { Cursor.Show(); base.OnMouseLeave(e); }
+        string NoticeAt(System.Drawing.Point pos)
+        {
+            if (dest.Width <= 0 || dest.Height <= 0 || !dest.Contains(pos)) return null;
+            return panel.NoticeUrl(page, (pos.X - dest.Left) * (float)Panel.W / dest.Width,
+                (pos.Y - dest.Top) * (float)Panel.H / dest.Height);
+        }
+
+        bool cursorHidden;
+        void UpdateCursor(bool hide)
+        {
+            if (hide == cursorHidden) return;
+            if (hide) Cursor.Hide(); else Cursor.Show();
+            cursorHidden = hide;
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            bool button = NoticeAt(e.Location) != null;
+            Cursor = button ? Cursors.Hand : Cursors.Default;
+            UpdateCursor(!button);
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { UpdateCursor(false); base.OnMouseLeave(e); }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (e.Button != MouseButtons.Left || NoticeAt(e.Location) is not string url) return;
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); }
+            catch (Exception ex) { log("could not open announcement: " + ex.GetType().Name); }
+        }
     }
 
     public static class Program

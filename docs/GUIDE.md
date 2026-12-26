@@ -468,6 +468,15 @@ another program already holds is skipped and noted in `display.log`.
 
 ## External values
 
+An agent card without an extra quota can use the third row for a `reset_notice`. Supply a public X
+`handle`, a short `label`, an optional base64 JPEG `avatar`, and source names for `posted`, `deadline`,
+`checked` (Unix seconds), `post_high`, `post_low` (the decimal post ID split before the final nine digits)
+and `status`. Use 0 for no verified notice, 1 for a forecast, 2 for a passed deadline, 3 for a revision,
+4 for a measured quota increase and 5 for a stale check. The feed verifies attribution and timing.
+The bar shows the fraction of time remaining between publication and the local deadline. A check older
+than three hours invalidates the link to the post. Clicking the avatar opens the profile in that case.
+The notice never changes the account's quota, weekly reset or redemption state.
+
 Agent cards accept an optional `read_at` source (Unix seconds) and `read_status` source.
 Set the status to 0 for normal operation, 1 while retrying, 2 when sign-in is required,
 3 while rate limited or 4 when automatic refresh has stopped. The last value remains visible.

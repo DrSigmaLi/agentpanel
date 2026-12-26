@@ -352,6 +352,23 @@ switch ($Suite) {
             $x = [AgentPanel.Feed]::new('http://127.0.0.1:1', [string[]]@()); $x.LoadFile($f); $x
         }
         $soon = [DateTimeOffset]::UtcNow.AddDays(2).ToUnixTimeSeconds()
+        Test 'the notice button is bounded and the post link expires independently of quota' {
+            $p = [AgentPanel.PageDef]::new(); $p.Kind = 'agents'
+            $a = [AgentPanel.AgentDef]::new()
+            $a.Notice = [AgentPanel.ResetNotice]@{ Handle='example'; Label='Example'; High='ext:1'; Low='ext:2'; Posted='ext:3'; Deadline='ext:4'; Checked='ext:5'; Status='ext:6' }
+            $p.Agents.Add($a)
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $f = Feed ('{"t":1,"ext":{"1":1234567890,"2":123,"3":' + ($now-100) + ',"4":' + ($now+100) + ',"5":' + $now + ',"6":1}}')
+            $panel = [AgentPanel.Panel]::new($layout,$f)
+            $panel.GetType().GetField('st','Instance,NonPublic').SetValue($panel,$f.Shown)
+            Same ($panel.NoticeUrl($p,60,192)) 'https://x.com/example/status/1234567890000000123' 'button'
+            Assert (!$panel.NoticeUrl($p,60,150)) 'weekly bar is clickable'
+            Assert (!$panel.NoticeUrl($p,100,192)) 'click beyond avatar'
+            Same ($a.Notice.Read($f.Shown,$now+100).Item1) 'https://x.com/example' 'expired'
+            $f.Shown.Ext['5'] = $now-10801
+            Same ($panel.NoticeUrl($p,60,192)) 'https://x.com/example' 'stale'
+            Assert (![AgentPanel.ResetNotice]::ValidHandle('other/path')) 'unsafe handle accepted'
+        }
         Test 'control: a complete state draws every page' {
             foreach ($p in 'hardware', 'agents', 'corner') { $null = Draw $layout (Feed "{`"t`":1,`"elevated`":true,`"lhm`":{`"/testcpu/0/load/0`":38,`"/testcpu/0/temperature/0`":60},`"ext`":{`"0`":900,`"1`":81,`"2`":40,`"3`":$soon,`"5`":1.1,`"7`":65}}") $p "$p-full" }
         }
