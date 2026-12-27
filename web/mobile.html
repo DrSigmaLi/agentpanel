@@ -291,11 +291,15 @@ function resetNotice(n) {
   if (status === 3) detail = zh ? '预告已取消或调整' : 'Cancelled or revised';
   if (status === 4) detail = zh ? '账号额度已回升' : 'Account quota increased';
   if (status === 5) detail = zh ? '来源已过期 · 暂无已核实预告' : 'Source stale · no verified notice';
-  var image = typeof n.avatar === 'string' && n.avatar.length < 100000 && /^[a-zA-Z0-9+/]+=*$/.test(n.avatar) ?
-    '<img width="40" height="40" alt="" style="display:block;border-radius:50%" src="data:image/jpeg;base64,' + n.avatar + '">' : 'X';
+  var wide = n.avatar_wide === true;
+  var size = wide ? 'width:min(108px,32%);min-height:44px' : 'width:44px;height:44px;border-radius:50%;border:2px solid #8fc1ff';
+  var image = 'X';
+  if (typeof n.avatar === 'string' && n.avatar.length < 100000 && /^[a-zA-Z0-9+/]+=*$/.test(n.avatar))
+    image = wide ? '<img alt="" style="display:block;width:100%;height:auto" src="data:image/png;base64,' + n.avatar + '">' :
+      '<img width="40" height="40" alt="" style="display:block;border-radius:50%" src="data:image/jpeg;base64,' + n.avatar + '">';
   return '<div style="display:flex;align-items:center;gap:10px;margin:12px 0 8px">' +
     '<a href="' + url + '" aria-label="' + (zh ? '打开来源 ' : 'Open source ') + '@' + n.handle +
-    '" target="_blank" rel="noopener noreferrer" style="display:grid;place-items:center;box-sizing:border-box;width:44px;height:44px;border-radius:50%;border:2px solid #8fc1ff;color:white">' +
+    '" target="_blank" rel="noopener noreferrer" style="display:grid;place-items:center;box-sizing:border-box;flex-shrink:0;color:white;' + size + '">' +
     image + '</a><div style="flex:1;min-width:0"><div class="row"><b style="color:#8fc1ff">' + label + ' ↗</b><b style="font-variant-numeric:tabular-nums">' +
     clock + '</b></div>' + bar(fraction, '', null, '#8fc1ff') + '<div class="small dim">' + detail + '</div></div></div>';
 }

@@ -210,6 +210,7 @@ namespace AgentPanel
     {
         public string Handle, Label, Posted, Deadline, High, Low, Checked, Status;
         public SKImage Avatar;
+        public bool Wide;
         public static bool ValidHandle(string s) => !string.IsNullOrEmpty(s) && s.Length <= 15 &&
             s.All(c => c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z');
 
@@ -634,7 +635,7 @@ namespace AgentPanel
                             rn.ValueKind == JsonValueKind.Object && ResetNotice.ValidHandle(S(rn, "handle")))
                         {
                             string handle = S(rn, "handle");
-                            var notice = new ResetNotice { Handle = handle, Label = S(rn, "label", handle),
+                            var notice = new ResetNotice { Handle = handle, Label = S(rn, "label", handle), Wide = B(rn, "avatar_wide"),
                                 Posted = S(rn, "posted"), Deadline = S(rn, "deadline"), High = S(rn, "post_high"),
                                 Low = S(rn, "post_low"), Checked = S(rn, "checked"), Status = S(rn, "status") };
                             string photo = S(rn, "avatar", "");
@@ -1261,30 +1262,34 @@ namespace AgentPanel
             DrawAge(x0, 53, V(a.ReadAt), a.ReadMaxMinutes, V(a.ReadStatus));
         }
 
-        public static SKRect NoticeButton(int i)
+        public static SKRect NoticeButton(int i, bool wide = false)
         {
             float x = AgentCard(i).Left + 20;
-            return new SKRect(x, 168, x + 48, 216);
+            return wide ? new SKRect(x, 166, x + 108, 220) : new SKRect(x, 168, x + 48, 216);
         }
 
         public string NoticeUrl(PageDef page, float x, float y)
         {
             if (page?.Kind != "agents") return null;
             for (int i = 0; i < page.Agents.Count; i++)
-                if (page.Agents[i].Notice is ResetNotice n && NoticeButton(i).Contains(x, y))
+                if (page.Agents[i].Notice is ResetNotice n && NoticeButton(i, n.Wide).Contains(x, y))
                     return n.Read(st, DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Url;
             return null;
         }
 
         void DrawNotice(int i, ResetNotice notice)
         {
-            var r = NoticeButton(i);
+            var r = NoticeButton(i, notice.Wide);
             var v = notice.Read(st, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             var accent = v.Clock.Length > 0 ? Read[2] : Dim;
             fill.Shader = null; fill.Color = accent;
-            c.DrawCircle(r.MidX, r.MidY, 22, fill);
-            if (notice.Avatar != null)
+            if (notice.Wide && notice.Avatar != null)
             {
+                c.DrawImage(notice.Avatar, r, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+            }
+            else if (notice.Avatar != null)
+            {
+                c.DrawCircle(r.MidX, r.MidY, 22, fill);
                 using var path = new SKPath();
                 path.AddCircle(r.MidX, r.MidY, 20);
                 c.Save();
@@ -1293,8 +1298,12 @@ namespace AgentPanel
                     new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
                 c.Restore();
             }
-            else Text("X", r.MidX, r.Top + 12, 19, SKColors.Black, 700, "center");
-            float x = r.Right + 9, w = 275;
+            else
+            {
+                c.DrawCircle(r.MidX, r.MidY, 22, fill);
+                Text("X", r.MidX, r.Top + 12, 19, SKColors.Black, 700, "center");
+            }
+            float x = r.Right + (notice.Wide ? 10 : 9), w = r.Left + 332 - x;
             string label = notice.Label + (v.Clock.Length == 0 ? " ↗" : (Lang.Zh ? " · 预告 ↗" : " · Forecast ↗"));
             Text(label, x, 166, 15, accent, 600);
             Text(v.Clock, x + w, 164, 18, White, 700, "right");

@@ -476,6 +476,8 @@ and `status`. Use 0 for no verified notice, 1 for a forecast, 2 for a passed dea
 The bar shows the fraction of time remaining between publication and the local deadline. A check older
 than three hours invalidates the link to the post. Clicking the avatar opens the profile in that case.
 The notice never changes the account's quota, weekly reset or redemption state.
+For a wide source button, set `avatar_wide` to true and supply a 2:1 base64 PNG in `avatar`.
+The whole image is clickable. The bar display reserves 108 × 54 pixels for it.
 
 Agent cards accept an optional `read_at` source (Unix seconds) and `read_status` source.
 Set the status to 0 for normal operation, 1 while retrying, 2 when sign-in is required,

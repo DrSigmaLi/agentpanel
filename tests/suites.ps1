@@ -364,6 +364,10 @@ switch ($Suite) {
             Same ($panel.NoticeUrl($p,60,192)) 'https://x.com/example/status/1234567890000000123' 'button'
             Assert (!$panel.NoticeUrl($p,60,150)) 'weekly bar is clickable'
             Assert (!$panel.NoticeUrl($p,100,192)) 'click beyond avatar'
+            $a.Notice.Wide = $true
+            Same ($panel.NoticeUrl($p,140,192)) 'https://x.com/example/status/1234567890000000123' 'wide button right edge'
+            Assert (!$panel.NoticeUrl($p,145,192)) 'countdown itself is clickable'
+            Assert (!$panel.NoticeUrl($p,110,165)) 'wide button extends into weekly bar'
             Same ($a.Notice.Read($f.Shown,$now+100).Item1) 'https://x.com/example' 'expired'
             $f.Shown.Ext['5'] = $now-10801
             Same ($panel.NoticeUrl($p,60,192)) 'https://x.com/example' 'stale'
