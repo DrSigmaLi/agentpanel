@@ -632,7 +632,9 @@ namespace AgentPanel
                             ag.ExtraHours = D(ex, "hours", 168);
                         }
                         if (ag.ExtraLeft == null && g.TryGetProperty("reset_notice", out var rn) &&
-                            rn.ValueKind == JsonValueKind.Object && ResetNotice.ValidHandle(S(rn, "handle")))
+                            rn.ValueKind == JsonValueKind.Object &&
+                            !(rn.TryGetProperty("enabled", out var showNotice) && showNotice.ValueKind == JsonValueKind.False) &&
+                            ResetNotice.ValidHandle(S(rn, "handle")))
                         {
                             string handle = S(rn, "handle");
                             var notice = new ResetNotice { Handle = handle, Label = S(rn, "label", handle), Wide = B(rn, "avatar_wide"),

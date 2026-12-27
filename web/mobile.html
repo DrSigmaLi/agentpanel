@@ -315,7 +315,7 @@ function agentCard(a) {
     var xr = V(a.extra.reset), hours = num(a.extra, 'hours', 168), tl = null;
     if (xr !== null) tl = clamp((xr - Date.now() / 1000) / (hours * 3600)) * 100;
     h += windowRow(a.extra.label || '', V(a.extra.left), tl, xr, true, t('nodata'));
-  } else if (a.reset_notice) h += resetNotice(a.reset_notice);
+  } else if (a.reset_notice && a.reset_notice.enabled !== false) h += resetNotice(a.reset_notice);
   var ch = a.chart || {}, quota = null, rate = null, head = '', right = '';
   var s = ch.series && series && series.data && series.data[ch.series];
   if (s && s.filter(function (x) { return x !== null; }).length >= 2) {
@@ -528,7 +528,7 @@ setLanguage('auto'); draw();
 loadLayout(); loadState(); loadSeries(); wake();
 setInterval(loadState, REFRESH);
 setInterval(loadSeries, 60000);
-setInterval(loadLayout, 300000);
+setInterval(loadLayout, 60000);
 if (+params.rotate > 0) setInterval(function () { setPage(pageIdx + 1); }, +params.rotate * 1000);
 })();
 </script>

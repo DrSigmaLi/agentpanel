@@ -125,6 +125,8 @@ test('reset notices link only to the verified post during the forecast, without 
     1: 76, 2: now - 86400, 3: now + 3661, 4: now, 5: status, 6: 1234567890, 7: 123, ...extra
   } }) }, '', agents({ reset_notice: n }));
   const live = show(1);
+  const hidden = show(1, {}, { ...notice, enabled: false });
+  assert(!hidden.html().includes('x.com/') && !hidden.text().includes('Forecast') && big(hidden)[2] === '76%', 'notice off must keep quota and remove the link');
   const wide = show(1, {}, { ...notice, avatar_wide: true, avatar: 'AAAA' });
   assert(wide.html().includes('data:image/png;base64,AAAA') && wide.html().includes('https://x.com/example/status/1234567890000000123'), 'wide source button');
   assert(live.html().includes('href="https://x.com/example/status/1234567890000000123"') &&

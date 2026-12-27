@@ -352,6 +352,18 @@ switch ($Suite) {
             $x = [AgentPanel.Feed]::new('http://127.0.0.1:1', [string[]]@()); $x.LoadFile($f); $x
         }
         $soon = [DateTimeOffset]::UtcNow.AddDays(2).ToUnixTimeSeconds()
+        Test 'a disabled reset notice removes the button and leaves the quota source intact' {
+            $file = New-Config 'optional-notice.json'
+            $draft = Get-Content $file -Raw | ConvertFrom-Json -AsHashtable
+            $card = $draft.pages[1].agents[0]
+            $card.reset_notice = @{handle='example';label='Test';enabled=$false}
+            $draft | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $file
+            $a = [AgentPanel.Layout]::Load($file).Pages[1].Agents[0]
+            Assert ($null -eq $a.Notice -and $a.Left7 -eq 'ext:1') 'notice still active or quota lost'
+            $card.reset_notice.enabled = $true
+            $draft | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $file
+            Same ([AgentPanel.Layout]::Load($file).Pages[1].Agents[0].Notice.Handle) 'example' 'notice restored'
+        }
         Test 'the notice button is bounded and the post link expires independently of quota' {
             $p = [AgentPanel.PageDef]::new(); $p.Kind = 'agents'
             $a = [AgentPanel.AgentDef]::new()

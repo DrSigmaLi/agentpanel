@@ -479,6 +479,12 @@ The notice never changes the account's quota, weekly reset or redemption state.
 For a wide source button, set `avatar_wide` to true and supply a 2:1 base64 PNG in `avatar`.
 The whole image is clickable. The bar display reserves 108 × 54 pixels for it.
 
+On an Agents page, **Open settings → [label] reset notice** toggles the configured
+component. Choose **Apply** to save. Setting `reset_notice.enabled` to false hides
+the button, link and countdown on both displays. The phone reloads the layout within
+one minute. The feed and API continue to run. Existing configured notices default to
+visible. No reset notice appears on a fresh install without a configured source.
+
 Agent cards accept an optional `read_at` source (Unix seconds) and `read_status` source.
 Set the status to 0 for normal operation, 1 while retrying, 2 when sign-in is required,
 3 while rate limited or 4 when automatic refresh has stopped. The last value remains visible.

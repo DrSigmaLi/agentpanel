@@ -4,6 +4,7 @@
 
 - Left-click the tray icon to switch pages directly, toggle configured desktop cards, pause or resume, or open settings. Right-click retains the full menu.
 - Agent cards and the phone page can show quota collection status alongside the age of the last reading.
+- An optional reset notice adds a clickable source image and a local countdown to agent cards. Toggle it in settings without changing the account quota.
 
 ## 0.3.0 — 2026-12-25
 

@@ -11,6 +11,8 @@ const source = readFileSync(file, 'utf8').match(/<script>([\s\S]*)<\/script>/)[1
 function element() {
   const own = { style: {}, dataset: {}, classList: { add() { }, remove() { }, toggle() { }, contains: () => false }, value: '', textContent: '', innerHTML: '', className: '',
     querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }), children: [], childNodes: [], options: [] };
+  own.appendChild = child => { own.children.push(child); return child; };
+  own.setAttribute = (name, value) => { own[name] = value; };
   return new Proxy(own, { get: (o, k) => k in o || typeof k === 'symbol' ? o[k] : (o[k] = () => element()) });
 }
 async function open(configuration) {
@@ -36,6 +38,27 @@ async function test(name, body) {
 }
 function assert(condition, message) { if (!condition) throw new Error(message); }
 
+await test('an optional reset notice can be hidden and restored without losing the source or artwork', async () => {
+  const n = { label: 'Test', handle: 'example', avatar: 'AAAA', deadline: 'ext:3' };
+  const p = await open({ language: 'en', pages: [{ id: 'agents', layout: 'agents', agents: [
+    { name: 'One', left7: 'ext:1', reset_notice: n }, { name: 'Two' }
+  ], devices: [] }] });
+  const btn = p.elements.pagebar.children.find(x => x.id === 'noticeSwitch0');
+  assert(btn && btn['aria-checked'] === 'true' && p.elements.apply.disabled, 'old configs should start enabled without edits');
+  btn.onclick();
+  assert(btn['aria-checked'] === 'false' && !p.elements.apply.disabled, 'switch off');
+  btn.onclick();
+  assert(p.elements.apply.disabled, 'toggle back should cancel change');
+  btn.onclick(); await p.apply();
+  const card = p.saved[0].pages[0].agents[0];
+  assert(card.reset_notice.enabled === false && card.reset_notice.avatar === n.avatar && card.left7 === 'ext:1', 'lost data on save');
+  assert(!p.elements.pagebar.children.some(x => x.id === 'noticeSwitch1'), 'switch appeared on unconfigured card');
+  const restored = await open(p.saved[0]);
+  const off = restored.elements.pagebar.children.find(x => x.id === 'noticeSwitch0');
+  assert(off['aria-checked'] === 'false', 'off did not survive reload');
+  off.onclick(); await restored.apply();
+  assert(restored.saved[0].pages[0].agents[0].reset_notice.enabled === true, 'cannot re-enable');
+});
 for (const [what, configuration] of [['a configuration without pages', { language: 'en', columns: [] }],
   ['a configuration with pages', { language: 'en', columns: [], pages: [{ id: 'a', title: 'A', layout: 'columns' }] }]])
   await test(`${what} opens with nothing to apply, and an edit can be applied`, async () => {

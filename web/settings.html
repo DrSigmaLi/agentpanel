@@ -54,6 +54,9 @@ main { width: min(1440px, calc(100vw - 64px)); margin: 8px auto 40px; }
 .sw::after { content: ''; position: absolute; left: 2px; top: 2px; width: 13px; height: 13px; border-radius: 7px; background: var(--faint); transition: left .15s; }
 .sw.on { background: var(--acc); } .sw.on::after { left: 15px; background: #17120A; }
 .pagebar .hint { margin-left: auto; color: var(--faint); }
+.notice-switch { border: 1px solid var(--hair); cursor: pointer; color: var(--text); }
+.notice-switch:hover { background: var(--s2); }
+.notice-switch:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 .lower { display: grid; grid-template-columns: 1fr 480px; gap: 40px; margin-top: 28px; }
 h4 { margin: 0 0 12px; font: 600 13px "Segoe UI", "Microsoft YaHei UI"; color: var(--dim); }
 h4 span { color: var(--text); } h4 em { font-style: normal; color: var(--faint); font-weight: 400; }
@@ -344,6 +347,34 @@ function areas() {
 }
 
 // ---------------------------------------------------------------- drawing the page
+function noticeSwitches(p) {
+  if (p.layout !== 'agents') return;
+  (p.agents || []).forEach((agent, i) => {
+    const n = agent.reset_notice;
+    if (!n || agent.extra?.left || typeof n.handle !== 'string' || !/^[A-Za-z0-9_]{1,15}$/.test(n.handle)) return;
+    const label = (n.label || n.handle) + (T === ZH ? ' 重置预告' : ' reset notice');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'noticeSwitch' + i;
+    button.className = 'pill notice-switch';
+    button.setAttribute('role', 'switch');
+    button.setAttribute('aria-label', (agent.name || '') + ' ' + label);
+    button.title = T === ZH ? '显示或隐藏面板和手机上的头像与倒计时。额度读取不受影响。' :
+      'Show the avatar and countdown on the panel and phone. Quota collection continues.';
+    const originalFlag = JSON.parse(original).pages?.[pageIx]?.agents?.[i]?.reset_notice?.enabled;
+    function update() {
+      button.setAttribute('aria-checked', String(n.enabled !== false));
+      button.innerHTML = esc(label) + '<span aria-hidden="true" class="sw' + (n.enabled !== false ? ' on' : '') + '"></span>';
+    }
+    button.onclick = () => {
+      if (n.enabled === false && originalFlag === undefined) delete n.enabled;
+      else n.enabled = n.enabled === false;
+      update(); changed();
+    };
+    update();
+    $('pagebar').appendChild(button);
+  });
+}
 function render() {
   const ps = pages();
   $('tabs').innerHTML = ps.map((p, i) => `<button class="tab${!deskMode && !phoneMode && i === pageIx ? ' sel' : ''}${p.enabled === false ? ' off' : ''}" data-i="${i}">${esc(p.title || p.id)}<span class="k">${esc(p.hotkey || '')}</span></button>`).join('')
@@ -367,6 +398,7 @@ function render() {
     <span class="pill">${T.hotkey} <input id="pgKey" value="${esc(p.hotkey || '')}" placeholder="Ctrl+Alt+4"></span>
     <span class="pill">${T.layout} <b>${esc(T.layouts[p.layout || 'columns'] || p.layout)}</b></span>
     <span class="hint">${T.pickArea}</span>`;
+  noticeSwitches(p);
   $('pgOn').onclick = () => { p.enabled = p.enabled === false ? true : false; changed(); render(); };
   $('pgTitle').oninput = e => { p.title = e.target.value; changed(); renderTabsOnly(); };
   $('pgKey').oninput = e => { p.hotkey = e.target.value; changed(); renderTabsOnly(); };
@@ -449,7 +481,8 @@ function editObject(host, obj, skip = []) {
     const v = obj[k];
     if (Array.isArray(v) && v.every(x => x && typeof x === 'object')) { editList(host, obj, k); continue; }
     if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const f = row(host, k); const g = document.createElement('div'); g.className = 'group'; f.appendChild(g); editObject(g, v); continue;
+      const f = row(host, k); const g = document.createElement('div'); g.className = 'group'; f.appendChild(g);
+      editObject(g, v, k === 'reset_notice' ? ['enabled', 'avatar'] : []); continue;
     }
     editField(host, obj, k);
   }
