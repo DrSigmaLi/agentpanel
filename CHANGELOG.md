@@ -1,10 +1,15 @@
 # Changelog
 
+## 0.3.2 — 2026-12-27
+
+- Agent cards can show a reset notice on the panel and phone. A countdown shows the time left until the announced deadline in local time. An announcement never changes the measured quota or the regular reset.
+- Click the source image to open the verified post or, when no forecast is active, the author's profile. Round avatars and wide transparent buttons are supported.
+- Toggle the notice in the Agents settings without losing the source or artwork. The component requires a configured external source and is absent on a clean install.
+
 ## 0.3.1 — 2026-12-27
 
 - Left-click the tray icon to switch pages directly, toggle configured desktop cards, pause or resume, or open settings. Right-click retains the full menu.
 - Agent cards and the phone page can show quota collection status alongside the age of the last reading.
-- An optional reset notice adds a clickable source image and a local countdown to agent cards. Toggle it in settings without changing the account quota.
 
 ## 0.3.0 — 2026-12-25
 
