@@ -36,7 +36,7 @@ A 1920×480 screen shows the panel within half a minute. **No such screen?** Car
 screen; other places are in the tray icon's menu (it may be behind `^`), under **Display mode**. `./uninstall.ps1` takes it all off again.
 
 The first page shows your agents, the second your computer; `Ctrl+Alt+0` or the tray menu switches. If you do not want the agents'
-logs read, switch off **Scan token usage** in the settings (left click on the tray icon, then the gear) and restart the data
+logs read, open the tray menu, choose **Open settings**, switch off **Scan token usage** under the gear and restart the data
 service from the tray menu.
 
 [What you see first, and what to do when something is missing](docs/GUIDE.md#install)

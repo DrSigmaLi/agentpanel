@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Left-click the tray icon to switch pages directly, toggle configured desktop cards, pause or resume, or open settings. Right-click retains the full menu.
+- Agent cards and the phone page can show quota collection status alongside the age of the last reading.
+
 ## 0.3.0 — 2026-12-25
 
 - **Old values are not shown as current.** The renderer, the tray and the phone page now look at the time of the data, not

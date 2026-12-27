@@ -9,8 +9,8 @@
 //   amber   renderer starting, or service not elevated (no temperatures)
 //   red     no data from the service for 5 s
 //   grey    paused (display.off)
-// Menu, in the order of how often each is wanted: the status line; Open settings (also a left click on the
-// icon); the pages (when there is more than one); Show on desktop (when desktop mode is configured);
+// Left click: enabled pages, configured desktop cards, pause/resume and settings.
+// Right click: the status line, settings, pages, display modes,
 // Pause / Resume; Troubleshoot (restart the panel, restart the data service with UAC, save the current
 // frame, open the log folder); Quit.
 // Settings: a window of its own (agentpanel_display.ps1 -Settings, WebView2) when the WebView2 DLLs are in
@@ -36,6 +36,7 @@ namespace AgentPanelControl
     {
         static string url, scriptsDir, logDir, pauseFile, displayLog, pwsh, configPath, webview2Dir;
         static NotifyIcon tray;
+        static ContextMenuStrip quickMenu;
         static Process renderer;
         static int failures;
         static DateTime nextStart = DateTime.MinValue;
@@ -286,7 +287,7 @@ namespace AgentPanelControl
                     Application.Run();
                 }
                 catch (Exception ex) { Log("fatal: " + ex); code = 1; }
-                finally { hotkeys?.Dispose(); if (tray != null) { tray.Visible = false; tray.Dispose(); } }
+                finally { hotkeys?.Dispose(); quickMenu?.Dispose(); if (tray != null) { tray.Visible = false; tray.Dispose(); } }
             });
             t.SetApartmentState(ApartmentState.STA);
             t.Start(); t.Join();
@@ -395,6 +396,8 @@ namespace AgentPanelControl
                 Log("menu language: " + (T == ZhCn ? "zh-CN" : "en"));
             }
             else RebuildPagesMenu();
+            quickMenu?.Close();
+            if (quickMenu != null) FillQuickMenu(quickMenu);
             Watch();
         }
 
@@ -478,8 +481,58 @@ namespace AgentPanelControl
         {
             tray = new NotifyIcon { ContextMenuStrip = BuildMenu(), Text = "Agent Panel", Visible = true };
             SetIcon(Color.FromArgb(255, 160, 61));
-            // a left click opens the settings, as the main window of a tray app; the right click shows the menu
-            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
+            quickMenu = new ContextMenuStrip { ShowImageMargin = true };
+            FillQuickMenu(quickMenu);
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowQuickMenu(); };
+        }
+
+        static void FillQuickMenu(ContextMenuStrip menu)
+        {
+            while (menu.Items.Count > 0) menu.Items[0].Dispose();
+            foreach (var p in pages)
+            {
+                var id = p.Id;
+                var name = (p.Title.Length > 0 ? p.Title : id).Replace("&", "&&");
+                menu.Items.Add(new ToolStripMenuItem(name, null, (s, e) =>
+                {
+                    SetPage(id, "quick menu");
+                    if (Paused) TogglePause();
+                }) { Tag = p, ShortcutKeyDisplayString = p.Hotkey });
+            }
+            if (pages.Count > 0) menu.Items.Add(new ToolStripSeparator());
+            if (desktopEnabled)
+                menu.Items.Add(new ToolStripMenuItem(T["modeDesk"], null, (s, e) => ToggleDesktop("quick menu"))
+                    { Tag = "desktop", ShortcutKeyDisplayString = desktopHotkey });
+            menu.Items.Add(new ToolStripMenuItem(T["pause"], null, (s, e) => TogglePause()) { Tag = "pause" });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem(T["settings"], null, (s, e) => OpenSettings()));
+            Modern.Apply(menu);
+        }
+
+        static void RefreshQuickMenu(ContextMenuStrip menu)
+        {
+            var current = CurrentPage();
+            bool paused = Paused;
+            foreach (ToolStripItem item in menu.Items)
+            {
+                if (item is not ToolStripMenuItem m) continue;
+                if (m.Tag is PageInfo p) m.Checked = !paused && p.Id == current;
+                else if (m.Tag as string == "desktop") { m.Checked = !paused && DesktopShown; m.Enabled = !paused; }
+                else if (m.Tag as string == "pause") m.Text = paused ? T["resume"] : T["pause"];
+            }
+        }
+
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        static void ShowQuickMenu()
+        {
+            if (quickMenu.Visible) { quickMenu.Close(); return; }
+            RefreshQuickMenu(quickMenu);
+            var point = Cursor.Position;
+            var area = Screen.FromPoint(point).WorkingArea;
+            quickMenu.Show(point, point.Y > area.Top + area.Height / 2
+                ? ToolStripDropDownDirection.AboveLeft : ToolStripDropDownDirection.BelowLeft);
+            // Let a click outside the popup dismiss it even when the app has no main window.
+            if (quickMenu.Visible) SetForegroundWindow(quickMenu.Handle);
         }
 
         // The menu, in the language of T; built again when the configuration's language changes.

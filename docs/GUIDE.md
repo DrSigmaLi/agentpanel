@@ -129,7 +129,7 @@ page, when the panel is paused or switched off, and if the renderer stops:
 
 ## Settings page
 
-A left click on the tray icon, or **Open settings** in its menu, opens the settings in a window of their own
+Choose **Open settings** in either tray menu to open settings in a separate window
 (WebView2, which Windows 11 includes; `get_dependencies.ps1` fetches the three DLLs that host it). One window
 at a time; it comes back at the size and place it was closed at. Without those DLLs the same page opens in
 the default browser, at <http://127.0.0.1:8830/settings>. Pick a page in the tabs; the
@@ -278,7 +278,8 @@ Windows 11 puts a new tray icon in the overflow area (the `^` button). To keep i
 | red | no new data for 5 s: the data service does not answer, or a sensor hangs |
 | grey | paused |
 
-A left click opens the settings. The right-click menu, most used first:
+Left-click for direct access to enabled pages, desktop cards when configured, pause or resume, and settings.
+A check marks the current page. Choosing a page resumes a paused display. Right-click for the full menu.
 
 ```
 ● Running                          the state, in words

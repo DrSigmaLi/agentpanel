@@ -977,7 +977,33 @@ switch ($Suite) {
         }
         Test 'the tray says when the service is gone' { $service.Text = $null; Same (Tray) $values.T.starting 'control: the first moment'; Seconds-Later 6; Same (Tray) 'No data' 'six seconds later' }
         Test 'the tray says when the service has no administrator rights' { $service.Text = '{"t":3,"elevated":false}'; Same (Tray) ($values.T.notelevated -replace ':.*') 'the tray' }
-        $listener.Stop(); $values.tray.Dispose()
+          Test 'left click lists enabled pages and the current selection without replacing the full menu' {
+              $pagePath = Join-Path $dir 'page.txt'
+              Set-Static $C 'pageFile' $pagePath
+              Set-Content -LiteralPath $values.configPath -Value '{"pages":[{"id":"one","title":"A","layout":"agents","hotkey":"Ctrl+1"},{"id":"hidden","enabled":false},{"id":"two","title":"B","layout":"corners"}]}'
+              $null = Call $C 'LoadPages'
+              $quick = [Windows.Forms.ContextMenuStrip]::new()
+              try {
+                  $null = Call $C 'FillQuickMenu' @($quick)
+                  $null = Call $C 'RefreshQuickMenu' @($quick)
+                  Same $quick.Items[0].ShortcutKeyDisplayString 'Ctrl+1' 'shortcut'
+                  Assert $quick.Items[0].Checked 'wrong initial page'
+                  Same $quick.Items[1].Text 'B' 'disabled page leaked'
+                  $quick.Items[1].PerformClick()
+                  $null = Call $C 'RefreshQuickMenu' @($quick)
+                  Same (Get-Content -LiteralPath $pagePath) 'two' 'page selection'
+                  Assert $quick.Items[1].Checked 'selection did not follow the page'
+                  Set-Content -LiteralPath $values.pauseFile -Value ''
+                  $null = Call $C 'RefreshQuickMenu' @($quick)
+                  Same $quick.Items[3].Text $values.T.resume 'paused action'
+                  $null = Call $C 'FillQuickMenu' @($quick)
+                  Same $quick.Items.Count 6 'duplicate menu items'
+                  $full = Call $C 'BuildMenu'
+                  Assert ($full.Items.Text -contains $values.T.modes -and $full.Items.Text -contains $values.T.trouble -and $full.Items.Text -contains $values.T.exit) 'right-click actions missing'
+                  $full.Dispose()
+              } finally { $quick.Dispose() }
+          }
+          $listener.Stop(); $values.tray.Dispose()
     }
 
     'install' {
